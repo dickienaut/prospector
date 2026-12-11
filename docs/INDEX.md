@@ -106,6 +106,9 @@ either dated path now resolves to the stable name. See `docs/decisions/2026-07-1
 
 ### The decision trail — `decisions/`
 *Dated fossils, chronological, never rewritten. The full trail is the directory; the recent / load-bearing:*
+- `2026-12-11-stale-active-lead-fault.md` — source health, part 2 (R4): an **active lead that stops ticking**
+  raises `lead.stale:{lead}` and pages, shadow leads included — a plumbing fault about the runner, **not** a
+  lead state change, so §4b is untouched. xcorr leads are exempt on a stress-frozen run.
 - `2026-07-14-bug-archive-retrieval-system.md` — the bug archive becomes a **searchable retrieval system**:
   doctrine (`bugs/README.md`) split from the register (`bugs/INDEX.md`), two grep axes (subsystem · shape),
   status-as-column (open/deferred rows stay), distill-not-relocate, records under `bugs/qa/`. Extends the

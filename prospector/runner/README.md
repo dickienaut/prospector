@@ -56,6 +56,14 @@ produce identical events.
 - **The xcorr bridge:** universe tickers resolve to series-ids from **this tick's mf map**
   (`_universe_series_ids`), **not** the registry — the seed universe is never "launched" and so is
   never registered; reading the registry would leave xcorr permanently inert.
+- **Stale active leads (2026-12-11, source-health R4).** After every sensor pass, `_check_stale_leads`
+  faults each `active` lead (shadow included) whose newest tick-class event (`xcorr.tick`,
+  `xcorr.departure`, `dispersion.tick`) is more than `schedule.stale_lead_days` UTC calendar days old:
+  `lead.stale:{lead}`, `operational`, so it pages once and then rides the heartbeat. It is a fault about
+  the RUNNER, not a lead state change — no lead event is written and the fold gains no clock, so the
+  §4b "shadow never pages" CONTRACT is untouched. **xcorr leads are skipped on a run the stress gate
+  froze** (`runlog.xcorr_stress_frozen`): an active pair emits nothing by CONTRACT there. A run where
+  xcorr was skipped or faulted is not exempt. See `docs/decisions/2026-12-11-stale-active-lead-fault.md`.
 
 ## See also
 

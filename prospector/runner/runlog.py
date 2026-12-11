@@ -65,6 +65,12 @@ class RunLog:
     changed_leads: dict = field(default_factory=dict)  # lead -> [changed {status,shadow,verdict} fields]
     pushed: bool = False
     fatal: bool = False                                # a run-fatal exception still wrote this log + pushed
+    # Source-health R4. `stale_leads`: the active leads the stale check found this run — [{lead, display,
+    # spawner, shadow, last_tick, age_days}] (each also raised a `lead.stale:{lead}` fault). The heartbeat's
+    # source-health block names them from here. `xcorr_stress_frozen`: the stress gate froze the xcorr
+    # trigger this run, so active xcorr leads were exempt from that check (their silence was the gate).
+    stale_leads: list = field(default_factory=list)
+    xcorr_stress_frozen: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)

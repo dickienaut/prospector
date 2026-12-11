@@ -199,7 +199,10 @@ def scan(panel: pd.DataFrame, ticker_to_series_id: dict, cfg: dict, now: str,
     already-active pair emits nothing (frozen, no exit). Unstressed edges: on entry `lead.spawned`
     (shadow=false) + `xcorr.departure`; while active and `tick_due` an `xcorr.tick`; on exit
     `xcorr.reverted`. The event vocabulary matches the backtest's exactly — one shape, two drivers.
-    `emit` is EventStore.append-shaped. Returns a small summary (per-edge display lists + as_of)."""
+    `emit` is EventStore.append-shaped. Returns a small summary (per-edge display lists + as_of +
+    `stress_frozen`). `stress_frozen` is True on a pass the stress gate froze: an already-active pair
+    emitted NOTHING by CONTRACT, so its silence is the gate working, not a lead gone stale — the
+    runner's stale-lead check (source-health R4) reads it to exempt xcorr leads on such a run."""
     market = (cfg.get("universe") or {}).get("market")
     if market not in panel.columns:
         raise ValueError(f"xcorr needs the market column {market!r} in the price panel")
@@ -216,7 +219,8 @@ def scan(panel: pd.DataFrame, ticker_to_series_id: dict, cfg: dict, now: str,
                          int(w["baseline_days"]))
     stress = stress_series(rets, stress_window)
 
-    summary = {"as_of": None, "spawned": [], "reverted": [], "ticked": [], "stressed": []}
+    summary = {"as_of": None, "spawned": [], "reverted": [], "ticked": [], "stressed": [],
+               "stress_frozen": False}
     if len(zpanel.index) == 0 or len(zpanel.columns) == 0:
         return summary
     as_of_ts = zpanel.index[-1]
@@ -225,6 +229,7 @@ def scan(panel: pd.DataFrame, ticker_to_series_id: dict, cfg: dict, now: str,
     last_row = zpanel.iloc[-1]  # a Series indexed by the pair tuples
     stress_at = stress.get(as_of_ts, float("nan"))
     stressed = bool(pd.notna(stress_at) and float(stress_at) >= crisis_level)
+    summary["stress_frozen"] = stressed
 
     for pair in zpanel.columns:
         a, b = pair

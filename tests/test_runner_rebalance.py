@@ -369,6 +369,11 @@ def test_rebalance_fires_in_a_full_tick_and_never_pushes(layout, registry):
     store = EventStore(layout, registry)
     pair = xcorr_lead_id([S_XLK, S_XLU])
     _seed_lead(store, layout, registry, pair, spawner="xcorr", shadow=False)
+    # The lead last ticked YESTERDAY, so it is not stale (source-health R4). This tick's one-row price
+    # panel cannot tick it, and the seed is four days old: without this the stale-lead fault would page
+    # and "accretion never pages" below would be asserting about the wrong thing.
+    store.append({"ts": f"{PRIOR_DATE}T22:30:00Z", "lead": pair, "type": "xcorr.tick",
+                  "payload": {"display": pair, "z": 3.0, "market_stress": False}, "schema": 1})
 
     notifier = NullNotifier()
     deps = RunnerDeps(

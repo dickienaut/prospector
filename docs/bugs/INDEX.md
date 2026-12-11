@@ -256,6 +256,14 @@ The two LOW test-integrity items from QA's post-#99 sweep, landed together (test
 |----|--------------------|-----------|-------|--------|-------|--------------------------|
 | **MANDATE-ADVISORY-CATEGORY-TAUTOLOGY** | the mandate sensor's review-advisory tests (`test_mandate_sensor.py`) asserted `category == "review-advisory"` off the `_run` harness's OWN fake `report_advisory`, which **hard-coded** that value — so the assertion could not fail whatever `scan` did (the category is the reporter's doing, never scan's). A miniature green-on-synthetic living inside a harness; the **LOCK-TEST-TAUT** class, one subsystem over. Not a production bug (the real `_advisory_reporter` sets it correctly) — the test just couldn't prove the category half | tests·mandate | test-passes-wrong-reason | ✅ | 4 | `_run` now drives `scan` through the **production `_advisory_reporter`** (runner.py), so the category is produced by the code under test — the assertions **FAIL** if the reporter stops setting review-advisory (**bite-verified:** patching the reporter's category to `operational` reddens all three tests, then green on revert). Sibling **LOCK-TEST-TAUT** / **DEPLOY-LOCK-MSG** (F4, same PR) |
 
+## Source health — the 2026-11 dispersion blackout and its neighbours — 2026-12-11 (`../notes/2026-12-11-source-health-and-silent-degradation-spec.md`)
+
+*(This section is opened by the first source-health PR (#148) with the full row set; this PR carries only the row it closes. Whichever lands second keeps #148's section and this row's ✅.)*
+
+| ID | Symptom (one line) | Subsystem | Shape | Status | Class | Guarding test / fix site |
+|----|--------------------|-----------|-------|--------|-------|--------------------------|
+| **LEAD-STALE-INVISIBLE** | an `active` lead that stops ticking was indistinguishable from a healthy one — two dispersion leads sat `active` with a last tick of 2026-11-14 for four weeks; the fold has no clock (correctly), no other layer looked, and `pros lead list` showed no age | runner · fold · dashboard | fail-silent | ✅ (R4) | 8 | `_check_stale_leads` + `views.stale_active_leads` (`lead.stale:{lead}`, operational, pages for shadow leads too; xcorr exempt on a stress-frozen run) + the `last_tick` column on `pros lead list` / the dashboard lead tables · `test_runner_stale_leads.py` (11; `::test_four_day_stale_shadow_lead_faults_pages_once_and_leaves_the_fold_alone`, `::test_a_stress_frozen_run_raises_no_stale_fault_for_xcorr_leads`, `::test_a_lead_that_ticked_last_night_raises_nothing` the mandatory negative) · decision [`../decisions/2026-12-11-stale-active-lead-fault.md`](../decisions/2026-12-11-stale-active-lead-fault.md) |
+
 ## §3 · Open / deferred — the live tail (refer-back while fixing)
 
 - 💤 **N9** (SOI cadence gate → M7) and **E2** (flapping-fault window) — both pinned by `xfail(strict=True)`
