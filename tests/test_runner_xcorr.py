@@ -158,10 +158,15 @@ def test_xcorr_fires_live_end_to_end_and_pushes(layout, registry):
 # === runs clean on the seed, spawns nothing =========================================================
 
 def test_xcorr_runs_clean_and_spawns_nothing_on_seed(layout, registry):
-    # Default universe, clean 1-row price bodies, mf map with only XLK -> no resolvable PAIR (needs two)
-    # and an unwarmed 1-row panel -> xcorr runs but spawns nothing, and nothing pages.
-    runlog = run_tick(_deps(layout, registry, _edgar_fetch([XLK_ROW]),
-                            lambda url, headers: _clean_body()))
+    # A 2-sector universe the mf map fully resolves, clean 1-row price bodies -> an unwarmed panel ->
+    # xcorr runs but spawns nothing, and nothing pages. (The old form of this test left the default 11
+    # sectors in place with only XLK in the map; a map that drops ten sectors is no longer a clean seed
+    # — source-health R9 faults it and the pass is `degraded`, covered in test_runner_source_health.py.)
+    cfg, _ = load_config(CONFIG)
+    cfg = copy.deepcopy(cfg)
+    cfg["universe"]["sectors"] = ["XLK", "XLU"]
+    runlog = run_tick(_deps(layout, registry, _edgar_fetch([XLK_ROW, XLU_ROW]),
+                            lambda url, headers: _clean_body(), cfg=cfg))
     assert runlog.sensors["xcorr"] == "ran"
     assert [l for l in registry.all_leads() if str(l).startswith("xcorr-")] == []
     assert registry.events_for_lead(SYSTEM_LEAD, "xcorr.departure") == []
@@ -178,7 +183,10 @@ def test_xcorr_missing_market_column_is_a_soft_fault(layout, registry):
             raise PriceIngestError("no SPY body", status=404)
         return _clean_body()
 
-    runlog = run_tick(_deps(layout, registry, _edgar_fetch([XLK_ROW]), price_fetch))
+    cfg, _ = load_config(CONFIG)
+    cfg = copy.deepcopy(cfg)
+    cfg["universe"]["sectors"] = ["XLK", "XLU"]      # a universe the map fully resolves (R9: no silent drop)
+    runlog = run_tick(_deps(layout, registry, _edgar_fetch([XLK_ROW, XLU_ROW]), price_fetch, cfg=cfg))
 
     assert runlog.sensors["xcorr"] == "fault"
     faults = [json.loads(f["payload"]) for f in registry.events_for_lead(SYSTEM_LEAD, "fault")]

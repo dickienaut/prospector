@@ -47,3 +47,6 @@ packages = ["prospector"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "tools/qa-skill/tests"]
+markers = [
+    "slow: replays the REAL frozen substrate; needs PROSPECTOR_REAL_STORE (skipped without it)",
+]

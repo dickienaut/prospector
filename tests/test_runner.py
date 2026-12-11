@@ -45,8 +45,20 @@ XLK_ROW = [1234, "S000006415", "C000019213", "XLK"]
 NEW_ROW = [5678, "S000099999", "C000099999", "NEWX"]
 
 
+# The REST of the configured sector universe, as the live SEC map carries it. DECLARED SYNTHETIC: the
+# series/class ids are placeholders, not the funds' real ones. They exist so a tick in this harness sees
+# a map that RESOLVES every configured sector — the live condition. A map that drops ten of the eleven
+# sectors (what `[XLK_ROW]` alone used to be) is exactly what source-health R9 faults and PAGES, which
+# would make every "nothing pushed" assertion below fail and every "it pushed" assertion pass for the
+# wrong reason. The R9 behaviour itself is tested in test_runner_source_health.py, on purpose-built maps.
+_UNIVERSE_FILL = [[9000 + i, f"S0009900{i:02d}", f"C0009900{i:02d}", t] for i, t in enumerate(
+    ["XLC", "XLY", "XLP", "XLE", "XLF", "XLV", "XLI", "XLB", "XLRE", "XLU"], start=1)]
+
+
 def _mf(rows):
-    return {"fields": ["cik", "seriesId", "classId", "symbol"], "data": rows}
+    have = {str(r[3]).upper() for r in rows}
+    return {"fields": ["cik", "seriesId", "classId", "symbol"],
+            "data": list(rows) + [r for r in _UNIVERSE_FILL if r[3] not in have]}
 
 
 def _mf_bytes(rows):
