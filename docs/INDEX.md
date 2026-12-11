@@ -106,6 +106,9 @@ either dated path now resolves to the stable name. See `docs/decisions/2026-07-1
 
 ### The decision trail — `decisions/`
 *Dated fossils, chronological, never rewritten. The full trail is the directory; the recent / load-bearing:*
+- `2026-12-11-stale-active-lead-fault.md` — source health, part 2 (R4): an **active lead that stops ticking**
+  raises `lead.stale:{lead}` and pages, shadow leads included — a plumbing fault about the runner, **not** a
+  lead state change, so §4b is untouched. xcorr leads are exempt on a stress-frozen run.
 - `2026-12-11-source-health-price-fault-and-coverage-floor.md` — source health, part 1 (R1/R2/R3/R9 of
   `notes/2026-12-11-source-health-and-silent-degradation-spec.md`): a refusing price source raises **one**
   fault per class, a basket under the **0.90 priced-coverage floor** (measured) is not scanned, the run log
