@@ -56,6 +56,17 @@ produce identical events.
 - **The xcorr bridge:** universe tickers resolve to series-ids from **this tick's mf map**
   (`_universe_series_ids`), **not** the registry — the seed universe is never "launched" and so is
   never registered; reading the registry would leave xcorr permanently inert.
+- **Source health (2026-12-11 — a sensor going quiet for plumbing reasons must page).** Four things a
+  pass may no longer do silently. A configured sector the SEC map cannot key raises
+  `universe.unresolved:{ticker}` and both sensor passes read `degraded` (`_check_universe_resolution`).
+  The constituent-pull tally the per-name tolerance used to discard is aggregated, and a **source-level**
+  pattern (any 429, any 401/403, a systemic share of the rest) raises ONE `prices.source:{source}:…`
+  fault per class (`_emit_price_source_faults`) — a lone 404 stays a silent coverage gap. A basket whose
+  priced weight is under `dispersion.min_priced_coverage` of its priceable weight is **not scanned**
+  and raises `dispersion.coverage:{ticker}`. And `runlog.dispersion_baskets` records every basket's
+  outcome: `sensors["dispersion"]` is `"ran"` only when ALL of them were scanned, else `"degraded"`.
+  Every key is stable (no URL, count or date), so each pages once and then rides the heartbeat. See
+  `docs/decisions/2026-12-11-source-health-price-fault-and-coverage-floor.md`.
 - **Stale active leads (2026-12-11, source-health R4).** After every sensor pass, `_check_stale_leads`
   faults each `active` lead (shadow included) whose newest tick-class event (`xcorr.tick`,
   `xcorr.departure`, `dispersion.tick`) is more than `schedule.stale_lead_days` UTC calendar days old:

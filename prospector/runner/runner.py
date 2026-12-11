@@ -500,6 +500,12 @@ def _run_sensors(deps: RunnerDeps, store, now: str, date: str, faults: list, run
     #        (shadow=false) -> it pages AND counts toward the §8a ceiling via active_nonshadow. The
     #        stress gate freezes the trigger on a crisis day (a would-be entry -> stressed departure
     #        on _system, never a spawn). Trigger state is reconstructed from the record (§9f).
+    #    Source-health R9, first: a configured sector the SEC map cannot key is FAULTED before the
+    #        sensors that would otherwise drop it silently (xcorr loses its pairs, dispersion its basket).
+    try:
+        _check_universe_resolution(deps, store, now, faults, runlog, current_mf)
+    except Exception as e:  # the check itself must never blind the sensor phase (§9g)
+        _emit_fault(store, "universe.unresolved", e, now, faults)
     try:
         _run_xcorr(deps, store, now, faults, runlog, _panel, current_mf)
     except Exception as e:  # a batch-level failure is a soft fault, never a run-abort (§9g)
@@ -619,13 +625,18 @@ def _build_sector_panel(deps: RunnerDeps, store, now: str, faults: list, runlog:
     start = required_pull_start(now[:10], deps.cfg)
     end = now[:10]
     frames = []
+    # Source-health R1: count the sector pulls so the constituent-pull fault can say how many requests
+    # the source served THIS RUN before its first refusal (the number that names a plan-tier cap).
+    sector_pulls = runlog.price_pulls.setdefault("sector", {"attempted": 0, "succeeded": 0})
     for t in tickers:
+        sector_pulls["attempted"] += 1
         try:
             frame = deps.price_ingest.pull(t, source, start, end)  # freeze-before-parse (§3)
             if frame.empty:  # a valid body with no rows contributes no column (never a fabricated one)
                 _emit_fault(store, "ingest.prices", f"{t}: empty price frame (no rows)", now, faults)
                 continue
             frames.append(frame)
+            sector_pulls["succeeded"] += 1
         except Exception as e:  # one ticker's failure never blinds the grid (§9g)
             # §10: the message keeps the URL (moving startDate/endDate) for forensics, but the SUPPRESSION
             # key is (ticker, status) — a persisting lapsed-sub 403 is ONE fault, not a new one each tick,
@@ -651,23 +662,65 @@ def _universe_series_ids(cfg: dict, current_mf: dict | None) -> dict:
     xcorr keys its lead on series ids (§2/§5 CONTRACT), so this is the bridge that lets it spawn. SPY is
     deliberately excluded: it is a UIT with no series id and is only the β-strip market factor, never a
     pair member. A ticker that is absent or maps to >1 distinct series id (ambiguous) is skipped — refuse
-    to guess (bounded, honest), never a wrong key."""
+    to guess (bounded, honest), never a wrong key. The skip is no longer SILENT: `_universe_resolution`
+    names every dropped ticker and `_check_universe_resolution` faults it (source-health R9)."""
+    return _universe_resolution(cfg, current_mf)[0]
+
+
+def _universe_resolution(cfg: dict, current_mf: dict | None) -> tuple[dict, dict]:
+    """`(resolved, unresolved)` for the configured sector universe against THIS tick's mf-tickers map:
+    `resolved` is `{ticker -> series id}` (what `_universe_series_ids` returns); `unresolved` is
+    `{ticker -> reason}` for every configured sector the map could not key — `absent` (no row carries
+    the symbol), `ambiguous` (the symbol maps to >1 distinct series id), or `map-unreadable` (the map
+    loaded but lacks the seriesId/symbol fields, so nothing resolves). One pass, one home, so the
+    sensors' skip and the fault that reports it can never disagree about which tickers dropped.
+
+    No map at all (`current_mf` falsy — the ingest failed) returns `({}, {})`: that failure already
+    pages as `ingest.mf_tickers`, and eleven `unresolved` faults beside it would be a storm restating
+    one cause (source-health R9)."""
+    sectors = list((cfg.get("universe") or {}).get("sectors") or [])
     if not current_mf:
-        return {}
+        return {}, {}
     try:
         idx = {f: i for i, f in enumerate(current_mf["fields"])}
         si, sy = idx["seriesId"], idx["symbol"]
     except (KeyError, TypeError):
-        return {}
+        return {}, {t: "map-unreadable" for t in sectors}
     by_ticker: dict[str, set] = {}
     for row in current_mf.get("data", []):
         by_ticker.setdefault(str(row[sy]).upper(), set()).add(str(row[si]))
-    out: dict[str, str] = {}
-    for ticker in (cfg.get("universe") or {}).get("sectors", []):
+    resolved: dict[str, str] = {}
+    unresolved: dict[str, str] = {}
+    for ticker in sectors:
         sids = by_ticker.get(str(ticker).upper())
         if sids and len(sids) == 1:
-            out[ticker] = next(iter(sids))
-    return out
+            resolved[ticker] = next(iter(sids))
+        else:
+            unresolved[ticker] = "ambiguous" if sids else "absent"
+    return resolved, unresolved
+
+
+def _check_universe_resolution(deps: RunnerDeps, store, now: str, faults: list, runlog: RunLog,
+                               current_mf: dict | None) -> None:
+    """Source-health R9 — a configured sector ETF the SEC map cannot key must PAGE, not vanish. Before
+    this, `_universe_series_ids` dropped an absent/ambiguous ticker and neither sensor said so: xcorr
+    lost every pair containing that sector and dispersion lost the basket, both still reporting 'ran'
+    — the same silent-drop class as the 2026-11 dispersion blackout. One `operational` fault per
+    unresolved ticker, keyed `universe.unresolved:{ticker}` (stable — no count, no date), so it pages on
+    first occurrence then rides the heartbeat while it persists (§10 suppression). The ticker is also
+    recorded `unresolved` in `runlog.dispersion_baskets`, which is what marks both sensor passes
+    `degraded` (see `_run_xcorr` / `_run_dispersion`).
+
+    Runs BEFORE the xcorr pass so the fault precedes the sensors it explains. A failed map load raises
+    nothing here (`_universe_resolution` returns no unresolved): `ingest.mf_tickers` already paged."""
+    _, unresolved = _universe_resolution(deps.cfg, current_mf)
+    for ticker, reason in unresolved.items():
+        runlog.dispersion_baskets[ticker] = "unresolved"
+        _emit_fault(store, "universe.unresolved",
+                    f"{ticker}: configured sector ETF is {reason} in the SEC mf-tickers map — it cannot "
+                    "be keyed on a series id, so every xcorr pair containing it and its dispersion basket "
+                    "are NOT being scanned", now, faults, key=f"universe.unresolved:{ticker}",
+                    extra={"ticker": ticker, "reason": reason})
 
 
 def _xcorr_last_event_types(deps: RunnerDeps) -> dict:
@@ -701,13 +754,16 @@ def _run_xcorr(deps: RunnerDeps, store, now: str, faults: list, runlog: RunLog, 
     if panel is None or getattr(panel, "empty", True):
         runlog.sensors["xcorr"] = "skipped"  # no prices this tick — honest, not a silent no-op
         return
-    ticker_to_series_id = _universe_series_ids(deps.cfg, current_mf)
+    ticker_to_series_id, unresolved = _universe_resolution(deps.cfg, current_mf)
     last_event_types = _xcorr_last_event_types(deps)
     summary = xcorr_sensor.scan(panel, ticker_to_series_id, deps.cfg, now, last_event_types, store.append)
     # Source-health R4: on a stress-frozen pass an active pair emits nothing by CONTRACT (§4a), so the
     # stale-lead check must not read that silence as a dead sensor. Carried on the run-log for the check.
     runlog.xcorr_stress_frozen = bool((summary or {}).get("stress_frozen"))
-    runlog.sensors["xcorr"] = "ran"
+    # Source-health R9: the scan `continue`s past any pair with an unresolved sector, so 'ran' would
+    # overstate it — the pass ran on a REDUCED grid. 'degraded' says so (the fault that names the ticker
+    # was already raised by `_check_universe_resolution`).
+    runlog.sensors["xcorr"] = "degraded" if unresolved else "ran"
 
 
 def _check_stale_leads(deps: RunnerDeps, store, now: str, faults: list, runlog: RunLog) -> None:
@@ -792,7 +848,104 @@ def _dispersion_last_event_types(deps: RunnerDeps) -> dict:
     return out
 
 
-def _build_constituent_panel(deps: RunnerDeps, members, source: str, start: str, end: str):
+# --- source-health R1: the constituent-pull tally (what the per-constituent tolerance used to discard) ---
+
+_RATE_LIMITED = ("429",)
+_UNAUTHORISED = ("401", "403")
+
+
+def _new_pull_tally() -> dict:
+    """An empty constituent-pull tally: `attempted`/`succeeded`/`empty` counts, `failed` grouped by
+    failure class (`_failure_class`), and `first_failure_at` = for each class, how many pulls had
+    been ATTEMPTED before its first failure. Plain JSON (string keys only) — it lands verbatim in
+    the run-log as `price_pulls['constituent']`."""
+    return {"attempted": 0, "succeeded": 0, "empty": 0, "failed": {}, "first_failure_at": {}}
+
+
+def _failure_class(exc: Exception) -> str:
+    """The tally key for a failed pull: the HTTP status as a string (`'429'`, `'404'`), `'transport'`
+    for a `PriceIngestError` with no status (a timeout / connection error — the httpx catch), or
+    `'error'` for anything else (a parse failure). Strings, never `None`, so the tally stays
+    canonical-JSON-sortable in the run-log."""
+    if isinstance(exc, PriceIngestError):
+        return "transport" if exc.status is None else str(exc.status)
+    return "error"
+
+
+def _merge_pull_tally(run: dict, basket: dict) -> None:
+    """Fold one basket's tally into the run-level tally. `first_failure_at` is re-based onto the
+    run-level attempt count, so it reads 'N constituent pulls were attempted this run before the
+    first failure of this class'."""
+    for cls, at in basket["first_failure_at"].items():
+        run["first_failure_at"].setdefault(cls, run["attempted"] + at)
+    for k in ("attempted", "succeeded", "empty"):
+        run[k] += basket[k]
+    for cls, n in basket["failed"].items():
+        run["failed"][cls] = run["failed"].get(cls, 0) + n
+
+
+def _emit_price_source_faults(store, now: str, faults: list, source: str, tally: dict,
+                              sector_attempted: int, systemic_share: float) -> None:
+    """Source-health R1 — turn the run's constituent-pull tally into AT MOST ONE `operational` fault
+    per failure class, so 'the data source is refusing us' is distinguishable from 'one name 404'd'
+    (the distinction whose absence hid the 2026-11-15..12-10 dispersion blackout: 267 of 317 pulls
+    refused nightly, zero faults). Classes:
+
+      rate-limited  — ANY 429. A single 429 means a cap is binding; the count says how hard.
+      unauthorised  — ANY 401/403. The token or the plan is being refused.
+      systemic      — the REMAINING failures (404s, transport errors, parse errors, empty frames)
+                      exceed `prices.systemic_failure_share` of attempted pulls. Residual on purpose:
+                      a run whose failures are all 429s is already explained by the rate-limited
+                      fault, and a second fault restating it would only widen the page.
+
+    Every key is STABLE — no URL, no count, no date (`prices.source:tiingo:429`) — so `_compute_push`
+    pages on first occurrence and suppresses while the same failure persists; the counts ride the
+    MESSAGE for forensics (the §10 E1 convention). A lone 404 on one constituent stays what it always
+    was: a silent coverage gap (below the systemic share), never a fault."""
+    attempted = tally["attempted"]
+    if not attempted:
+        return
+    failed = tally["failed"]
+
+    def _first(classes) -> str:
+        ats = [tally["first_failure_at"][c] for c in classes if c in tally["first_failure_at"]]
+        if not ats:
+            return ""
+        at = min(ats)
+        return (f"; first refusal after {sector_attempted + at} requests this run "
+                f"({sector_attempted} sector + {at} constituent)")
+
+    n429 = sum(failed.get(c, 0) for c in _RATE_LIMITED)
+    if n429:
+        _emit_fault(store, "prices.source",
+                    f"{source} refused {n429} of {attempted} constituent pulls with HTTP 429 "
+                    f"(rate-limited){_first(_RATE_LIMITED)} — the plan's request cap is binding; "
+                    "dispersion is running on a truncated universe", now, faults,
+                    key=f"prices.source:{source}:429",
+                    extra={"source": source, "attempted": attempted, "refused": n429})
+    n_auth = sum(failed.get(c, 0) for c in _UNAUTHORISED)
+    if n_auth:
+        _emit_fault(store, "prices.source",
+                    f"{source} rejected {n_auth} of {attempted} constituent pulls as unauthorised "
+                    f"(HTTP 401/403){_first(_UNAUTHORISED)} — check the API token and the plan", now,
+                    faults, key=f"prices.source:{source}:unauthorised",
+                    extra={"source": source, "attempted": attempted, "refused": n_auth})
+    other = {c: n for c, n in failed.items() if c not in _RATE_LIMITED + _UNAUTHORISED}
+    n_other = sum(other.values()) + tally["empty"]
+    if n_other / attempted > systemic_share:
+        parts = [f"{n} x {c}" for c, n in sorted(other.items())]
+        if tally["empty"]:
+            parts.append(f"{tally['empty']} x empty frame")
+        _emit_fault(store, "prices.source",
+                    f"{n_other} of {attempted} constituent pulls from {source} failed "
+                    f"({', '.join(parts)}) — over the {systemic_share:.0%} systemic share; this is a "
+                    "source problem, not a single name's coverage gap", now, faults,
+                    key=f"prices.source:{source}:systemic",
+                    extra={"source": source, "attempted": attempted, "failed": n_other})
+
+
+def _build_constituent_panel(deps: RunnerDeps, members, source: str, start: str, end: str,
+                             tally: dict | None = None):
     """Pull each constituent's adjusted closes BY TICKER (Tiingo is queried by symbol), then RE-KEY the
     panel columns to the constituent IDENTIFIER (CUSIP) — the dispersion sensor CONTRACT: the panel keys
     on the stable identifier (`membership.identifiers()`), the ticker is only the lookup attribute (HECO
@@ -806,25 +959,52 @@ def _build_constituent_panel(deps: RunnerDeps, members, source: str, start: str,
     a dict would collapse two of them to one key, silently dropping a CUSIP. A list of pairs preserves
     every CUSIP, and `build_panel` FAULTS on a genuinely duplicate CUSIP rather than fabricate.
 
-    Per-constituent granularity: a constituent whose pull fails is DROPPED (a coverage gap — counted by
-    absence, never an 8-names-404 fault storm); `corr_matrix_at` drops any name lacking a full window and
-    `min_constituents` guards degeneracy, so a partial panel degrades honestly. Returns the re-keyed
-    panel, or None if no constituent landed (the caller then SKIPS the basket, distinct from a
-    holdings-fetch failure which FAULTS it — a broken feed is worth surfacing, a price gap is not)."""
+    Per-constituent granularity: a constituent whose pull fails is DROPPED (a coverage gap, never an
+    8-names-404 fault storm); `corr_matrix_at` drops any name lacking a full window and
+    `min_constituents` guards degeneracy, so a partial panel degrades honestly.
+
+    Source-health R1: the tolerance stays, but what it LEARNED is no longer discarded. Returns
+    `(panel, tally)` — the re-keyed panel (None if no constituent landed) and the pull tally
+    (`_new_pull_tally`: attempted / succeeded / empty / failed-by-class / first-failure-at). The
+    caller aggregates the tallies across baskets and turns a source-level pattern into ONE fault
+    (`_emit_price_source_faults`). Pass `tally` to accumulate into a caller-owned dict (so the counts
+    survive even if `build_panel` raises); omitted, a fresh one is returned."""
+    tally = tally if tally is not None else _new_pull_tally()
     frames = []
     for ticker, identifier in members:                     # membership order (weight desc) preserved
+        at = tally["attempted"]
+        tally["attempted"] += 1
         try:
             frame = deps.price_ingest.pull(_tiingo_symbol(ticker), source, start, end)
             if frame.empty:
+                tally["empty"] += 1
                 continue
             frame = frame.copy()
             frame["ticker"] = identifier                   # re-key BEFORE build_panel (columns + attrs)
             frames.append(frame)
-        except Exception:                                  # one constituent's gap never faults the basket
+            tally["succeeded"] += 1
+        except Exception as e:                             # one constituent's gap never faults the basket
+            cls = _failure_class(e)
+            tally["failed"][cls] = tally["failed"].get(cls, 0) + 1
+            tally["first_failure_at"].setdefault(cls, at)
             continue
     if not frames:
-        return None
-    return build_panel(frames)
+        return None, tally
+    return build_panel(frames), tally
+
+
+def _emit_coverage_fault(store, now: str, faults: list, ticker: str, series_id: str, lead_id: str,
+                         achieved: float, floor: float, detail: str) -> None:
+    """Source-health R2 — the per-basket coverage fault: the basket was NOT scanned because too little
+    of its priceable weight actually priced. `operational` (the basket cannot do its job), keyed
+    `dispersion.coverage:{ticker}` (stable; the achieved figure rides the message + payload), so it
+    pages once and then rides the heartbeat while the basket stays under the floor."""
+    _emit_fault(store, "dispersion.coverage",
+                f"{ticker}: {detail} — priced {achieved:.1%} of priceable weight, below the "
+                f"{floor:.0%} floor (dispersion.min_priced_coverage); basket NOT scanned (no tick, no "
+                "spawn, no revert)", now, faults, lead=lead_id, key=f"dispersion.coverage:{ticker}",
+                extra={"ticker": ticker, "basket_series_id": series_id,
+                       "coverage_achieved": round(achieved, 6), "coverage_required": floor})
 
 
 def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: RunLog,
@@ -842,17 +1022,35 @@ def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: Run
     corroboration, while the §9e push gate keeps a shadow-only change from paging.
 
     Soft-fault granularity (§9g): the per-basket try/except makes a HOLDINGS fetch/parse failure a
-    per-basket FAULT (a broken feed for an expected basket must surface) that never aborts the run; a
-    basket with no priceable constituents is SKIPPED (a coverage gap, honest — distinct from a broken
-    feed, never a guess). `runlog.sensors['dispersion']` is 'ran' (>=1 basket drove the sensor) or
-    'skipped' (none resolvable / none priceable) — never a silent no-op."""
+    per-basket FAULT (a broken feed for an expected basket must surface) that never aborts the run.
+
+    SOURCE HEALTH (R1-R3) — this pass used to be a silent no-op under a refusing price source: every
+    constituent 429 was swallowed, a basket with no prices was skipped without a word, a basket left
+    with four names was scored, and one healthy basket was enough to report 'ran'. It is now loud at
+    three grains:
+      R1  the constituent-pull tally is aggregated across baskets and a source-level pattern (any 429,
+          any 401/403, or a systemic share of other failures) raises ONE fault per class per run;
+      R2  a basket whose PRICED weight is below `dispersion.min_priced_coverage` of its PRICEABLE
+          weight is not scanned at all (no tick, no spawn, no revert) and raises a coverage fault —
+          `min_constituents` stays the separate count guard it always was;
+      R3  every basket's outcome is recorded in `runlog.dispersion_baskets` — `scanned` |
+          `no_valid_z` | `below_coverage` | `no_prices` | `not_priceable` | `fault` (| `unresolved`,
+          set upstream by R9) — and `runlog.sensors['dispersion']` is 'ran' ONLY when every configured
+          basket is `scanned` or `no_valid_z`; anything else is 'degraded'. 'skipped' keeps its
+          meaning (no map / the P1 guard tripped: the pass did not run), as does 'fault' (the batch
+          itself raised, set by the caller)."""
     ticker_to_series_id = _universe_series_ids(deps.cfg, current_mf)
     if not ticker_to_series_id:
-        runlog.sensors["dispersion"] = "skipped"  # no resolvable baskets this tick — honest
+        # No resolvable basket. With unresolved tickers on the books (R9 recorded them) that is a
+        # DEGRADED pass, not an honest skip; with no map at all it is the old 'skipped'.
+        runlog.sensors["dispersion"] = "degraded" if runlog.dispersion_baskets else "skipped"
         return
     dcfg = deps.cfg["dispersion"]
     cov = float(dcfg["weight_coverage"])
-    source = (deps.cfg.get("prices") or {}).get("primary", "yahoo")
+    floor = float(dcfg.get("min_priced_coverage", 0.90))
+    pcfg = deps.cfg.get("prices") or {}
+    source = pcfg.get("primary", "yahoo")
+    systemic_share = float(pcfg.get("systemic_failure_share", 0.20))
     try:
         # P1 (§3): the SAME fail-closed wall the sector panel enforces — NEVER pull/freeze constituent
         # prices from a source whose adjusted close is unverified (`parse_stooq` only ASSUMES Close is
@@ -866,9 +1064,11 @@ def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: Run
     date_ = now[:10]
     start = _dispersion_pull_start(date_, deps.cfg)
     last_event_types = _dispersion_last_event_types(deps)
-    ran_any = False
+    baskets = runlog.dispersion_baskets              # R3: ticker -> outcome (R9 may have seeded `unresolved`)
+    run_tally = _new_pull_tally()                    # R1: aggregated across baskets, faulted after the loop
     for ticker, series_id in ticker_to_series_id.items():
         lead_id = dispersion_lead_id(series_id)
+        basket_tally = _new_pull_tally()
         try:
             frame = deps.holdings_ingest.pull(series_id, ticker)      # freeze-before-parse (§3)
             total_weight = float(frame["weight"].sum())               # denominator for honest coverage
@@ -879,32 +1079,70 @@ def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: Run
             # coverage gap, never a silent wrong substrate. docs/decisions/2026-07-10-9e-constituent-symbol-resolution.md.
             priceable = priceable_members(members)
             if not priceable:
-                continue  # membership parsed but nothing priceable by a US ticker — a coverage gap, skip
+                # Membership parsed but NOTHING is priceable by a US ticker. For a sector SPDR that is
+                # not a coverage gap, it is a broken feed shape — say so (R2/R3), never a silent skip.
+                baskets[ticker] = "not_priceable"
+                _emit_coverage_fault(store, now, faults, ticker, series_id, lead_id, 0.0, floor,
+                                     "no constituent is priceable by a US ticker")
+                continue
             # CUSIP-keyed from the start (Option 2): a `{ticker: id}` dict collapses two non-unique tickers
             # (SSGA writes cash lines as `-`) into one key, silently dropping a CUSIP; a list of pairs keeps
             # every CUSIP (and build_panel FAULTS on a genuinely duplicate CUSIP, never fabricates).
-            panel = _build_constituent_panel(
-                deps, [(m["ticker"], m["identifier"]) for m in priceable], source, start, date_)
+            panel, _ = _build_constituent_panel(
+                deps, [(m["ticker"], m["identifier"]) for m in priceable], source, start, date_,
+                basket_tally)
             if panel is None:
-                continue  # no constituent priced — SKIP this basket (coverage gap, never a guess)
+                # No constituent priced. Used to be a wordless `continue`; it is the zero-coverage case
+                # of R2, so it faults like any other basket under the floor.
+                baskets[ticker] = "no_prices"
+                _emit_coverage_fault(store, now, faults, ticker, series_id, lead_id, 0.0, floor,
+                                     f"0 of {len(priceable)} priceable constituents priced")
+                continue
+            # R2 COVERAGE FLOOR — in front of `scan`. Compare the weight that ACTUALLY priced against
+            # the weight of the PRICEABLE members (the intended price universe; foreign/cash exclusions
+            # are a known, stable gap and are not counted against the source). Below the floor the
+            # basket is a different, smaller basket: its Q and its Q-baseline would both be computed
+            # on the survivors, so it can cross z_in on a universe nobody chose (XLC ran on four names
+            # for 26 nights). Not scanned: no tick, no spawn, no revert.
+            priced_ids = set(panel.columns)
+            priceable_weight = sum(float(m["weight"]) for m in priceable)
+            priced_weight = sum(float(m["weight"]) for m in priceable if m["identifier"] in priced_ids)
+            achieved = priced_weight / priceable_weight if priceable_weight > 0.0 else 0.0
+            if achieved < floor:
+                baskets[ticker] = "below_coverage"
+                n_priced = sum(1 for m in priceable if m["identifier"] in priced_ids)
+                _emit_coverage_fault(store, now, faults, ticker, series_id, lead_id, achieved, floor,
+                                     f"{n_priced} of {len(priceable)} priceable constituents priced")
+                continue
             # Coverage honesty (§9e): report the fraction of TOTAL basket weight that ACTUALLY priced
             # (after exclusions AND per-constituent price-pull drops), not the pre-pull top-`cov` sum — so
             # the burn-in Q is trustworthy (you know what universe it was computed on). `members` on the
             # snapshot is the priceable set (the intended price universe); the payload reads name/weight
             # from it by the panel's CUSIP columns, so a 404-dropped name simply does not appear.
-            coverage_actual = priced_coverage(priceable, set(panel.columns), total_weight)
+            coverage_actual = priced_coverage(priceable, priced_ids, total_weight)
             membership = MembershipSnapshot(series_id=series_id, ticker=ticker, as_of=date_,
                                             source="spdr", members=priceable, coverage_target=cov,
                                             coverage_actual=coverage_actual)
-            dispersion_sensor.scan(series_id, ticker, membership, panel, deps.cfg, now,
-                                   last_event_types.get(lead_id), store.append, tick_due=True)
-            ran_any = True
+            result = dispersion_sensor.scan(series_id, ticker, membership, panel, deps.cfg, now,
+                                            last_event_types.get(lead_id), store.append, tick_due=True)
+            # R3: `scan` returns quietly when no z is valid (unwarmed history / a degenerate matrix).
+            # That is not a scan — record it as what it is.
+            baskets[ticker] = "scanned" if result.get("z") is not None else "no_valid_z"
         except Exception as e:  # one basket's failure (holdings feed / parse) never blinds the others (§9g)
             # §10: same discipline as the sector-panel pull — a persisting per-basket HTTP failure keys on
             # (ticker, status), not the URL-bearing message, so it pages once then rides the heartbeat.
+            baskets[ticker] = "fault"
             _emit_fault(store, "sensor.dispersion", f"{ticker}: {e}", now, faults, lead=lead_id,
                         key=f"{ticker}:{getattr(e, 'status', None)}")
-    runlog.sensors["dispersion"] = "ran" if ran_any else "skipped"
+        finally:
+            _merge_pull_tally(run_tally, basket_tally)  # counted even when the basket faulted mid-pull
+    # R1: the source-level verdict, ONCE, after every basket has been tried.
+    runlog.price_pulls["constituent"] = run_tally
+    sector_attempted = int((runlog.price_pulls.get("sector") or {}).get("attempted", 0))
+    _emit_price_source_faults(store, now, faults, source, run_tally, sector_attempted, systemic_share)
+    # R3: 'ran' is a claim about EVERY configured basket (unresolved ones included), not about any one.
+    healthy = all(v in ("scanned", "no_valid_z") for v in baskets.values())
+    runlog.sensors["dispersion"] = "ran" if healthy else "degraded"
 
 
 def _lead_context(deps: RunnerDeps, fund_registry: FundRegistry) -> tuple[dict, list]:

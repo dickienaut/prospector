@@ -359,6 +359,10 @@ def _mf_only_fetch(mf):
 
 def test_rebalance_fires_in_a_full_tick_and_never_pushes(layout, registry):
     cfg, cfg_hash = load_config(CONFIG)
+    # The universe the map (MF_BOTH) resolves, said explicitly: a full tick over the default 11 sectors
+    # with a 2-row map drops nine of them, which source-health R9 faults and PAGES — and this test's
+    # whole point is that accretion does NOT page.
+    cfg["universe"]["sectors"] = ["XLK", "XLU"]
     # Seed yesterday's mf (so launch sees nothing new) AND yesterday's XLK holdings minus one name.
     write_atomic(layout.edgar_path(PRIOR_DATE, "company_tickers_mf.json"),
                  json.dumps(MF_BOTH).encode("utf-8"))

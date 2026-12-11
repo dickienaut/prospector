@@ -347,6 +347,14 @@ nothing keys on it to drive action, so "context, never a trigger" holds by const
     desktop live run. See `docs/decisions/2026-07-09-dispersion-vertical-9e.md`,
     `docs/decisions/2026-07-10-9e-constituent-symbol-resolution.md` (decision) +
     `docs/decisions/2026-07-10-9e-constituent-symbol-resolution-build.md` (build record).
+    **Source health (2026-12-11, after the 2026-11-15..12-10 blackout — a lapsed Tiingo plan refused 267
+    of 305 constituent pulls nightly and the pass still read `ran`):** the pass is now loud at three
+    grains — ONE `prices.source:{source}:…` fault per failure class per run (rate-limited / unauthorised
+    / systemic), a **priced-coverage floor** (`dispersion.min_priced_coverage`, 0.90) in front of `scan`
+    (a basket under it is not scanned and raises `dispersion.coverage:{ticker}`), and a per-basket
+    outcome map in the run-log (`dispersion_baskets`; the pass is `degraded` unless every basket was
+    scanned). A sector ETF the SEC map cannot key raises `universe.unresolved:{ticker}` and degrades
+    xcorr too. See `docs/decisions/2026-12-11-source-health-price-fault-and-coverage-floor.md`.
   - **§4d rebalance wired — the LAST M4 sensor into the runner** (`_run_rebalance`): the holdings-diff
     **accretion** sibling of mandate. Reuses the §9e frozen holdings — diffs each resolvable SPDR basket's
     holdings today vs the most-recent prior frozen pull, and on a material change (identified-security
@@ -423,7 +431,9 @@ nothing keys on it to drive action, so "context, never a trigger" holds by const
   series (the synthetic fixtures don't carry either case, so a green suite does not verify the live mapping);
   **also confirm the live sector-grid firings — e.g. XLI — are computed on clean US-equity constituents.**
   **Foreign CUSIP/SEDOL→US-symbol resolution (Option 3) and surfacing large per-basket coverage gaps are
-  deferred, named** (not-yet-live foreign scope; needs a primary-source mapping). Broader holdings-intake
+  deferred, named** (not-yet-live foreign scope; needs a primary-source mapping). *(Amended 2026-12-11: per-basket coverage gaps are now surfaced — the
+  priced-coverage floor and `dispersion.coverage:{ticker}`, see the source-health entry above; the foreign
+  symbol resolution stays deferred.)* Broader holdings-intake
   coverage (per-issuer / NPORT-P) remains a rate-widening, not an unblock. The **"prove a spawner fires on
   real seed data"** rule got its first post-xcorr test here. See `2026-07-09-dispersion-vertical-9e.md`,
   `docs/decisions/2026-07-10-9e-constituent-symbol-resolution.md` (+ `-build.md` record),
