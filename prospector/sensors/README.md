@@ -17,6 +17,9 @@ an `xcorr.tick`, a `rebalance` — the human owns the verdict. Milestone 4 is "s
   (absolute 0.85, crisis-only — CONTRACT, `docs/decisions/2026-07-02-stress-gate-recalibration.md`)
   freezes a crisis-day entry to a `_system` `xcorr.departure`, never a spawn. Owns the shared
   `xcorr_lead_id`. Thresholds are empirical (backtest-set), never Gaussian tail probabilities.
+  `scan()`'s summary carries **`stress_frozen`** (2026-12-11, source-health R4): on a frozen pass an
+  already-active pair emits nothing by CONTRACT, so the runner's stale-lead check exempts xcorr leads on
+  that run — their silence is the gate working, not a dead sensor.
 - **`dispersion.py`** — §4b intra-basket fracture: one basket splits into two blocks via spectral
   bipartition (2nd-eigenvector sign), scored by cluster-quality `Q`. **BUILT but NOT wired into the
   runner** — the runner slot (§9e) is deferred pending the holdings/constituent-price vertical
@@ -24,6 +27,10 @@ an `xcorr.tick`, a `rebalance` — the human owns the verdict. Milestone 4 is "s
   the **generous-payload CONTRACT** (§4b rev8): the `dispersion.tick` banks full membership +
   sub-cluster assignment + correlation structure so the deferred v2 proto-cluster layer can thaw
   backward — you cannot backfill a payload you did not capture.
+  `dispersion_observation_payload` (2026-12-11, source-health R8) is the **compact** sibling: the
+  scalar reading of one basket on one price date, which the runner writes to `_system` for every
+  scanned basket, quiet or active. It carries no membership or correlation structure and is never lead
+  state; `scan()` returns `n_matrix`, `q_baseline` and `state` so the runner can build it.
 - **`launch.py`** — §4c launch detection + two-phase recording (the consensus clock). Diffs two frozen
   `company_tickers_mf.json` snapshots; a new `(symbol, seriesId)` is a registration. A launch
   timestamp **cannot be backfilled**, so this runs continuously and nails `detected_at` before

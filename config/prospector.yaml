@@ -408,6 +408,11 @@ schedule:                  # milestone 7 — the runner owns the heartbeat caden
                              # catches up a cycle the Mac slept through (the old run.sh local-weekday
                              # gate silently dropped a sleep-across-Sunday heartbeat, M7-01). Feeds both
                              # the send cadence and the §8a silence floor (one clock, one source).
+  stale_lead_days: 3         # source-health R4: an ACTIVE lead whose last tick is MORE than this many UTC
+                             # calendar days old raises `lead.stale:{lead}` (operational, pages once —
+                             # shadow leads too). Both sensors tick an active lead every run, so 3 tolerates
+                             # a couple of missed nights and no more. xcorr leads are exempt on a run the
+                             # stress gate froze (an active pair emits nothing by CONTRACT, §4a).
 
 s3:                        # milestone 7 — keys reserved now; sync is disabled when bucket is null
   bucket: null
