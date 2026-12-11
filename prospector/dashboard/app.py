@@ -110,7 +110,9 @@ def main() -> None:
 
         # --- 1. ranked active leads (the wired xcorr firings surface here) --------------------------
         st.header("Active leads")
-        st.caption("Live (non-shadow) leads, ranked recency × |z| — the wired xcorr (§4a) firings.")
+        st.caption("Live (non-shadow) leads, ranked recency × |z| — the wired xcorr (§4a) firings: "
+                   "sector pairs coupling beyond their own norm. A pair whose correlation collapses "
+                   "cannot spawn a lead.")
         ranked = views.rank_active_leads(states)
         if ranked:
             active_rows = [
@@ -124,7 +126,8 @@ def main() -> None:
                                file_name=export.panel_csv_filename("active-leads", now),
                                mime="text/csv", key="dl_active")
         else:
-            st.info("No live leads yet — xcorr (§4a) spawns them on a sustained residual departure.")
+            st.info("No live leads yet — xcorr (§4a) spawns one when a sector pair's residual "
+                    "correlation rises well above its own trailing norm.")
 
         # --- 2. coverage / dormant pile (where intake is blind — the §10 map) -----------------------
         st.header("Coverage / dormant pile")

@@ -184,7 +184,7 @@ def _body(ctx: dict) -> str:
                 f"z={_fmt(s.get('latest_z'))}, verdict={s.get('verdict')}, "
                 f"events={s.get('event_count')}")
     else:
-        lines.append("  (none — xcorr spawns a live lead on a sustained residual departure)")
+        lines.append("  (none — xcorr spawns a live lead when a sector pair couples beyond its norm)")
 
     # Dispersion shadow / burn-in summary.
     lines += ["", "Dispersion shadow (burn-in):"]
