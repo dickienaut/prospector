@@ -1,7 +1,7 @@
 # Project Prospector
 
 Prospector watches the ETF universe for **structural novelty** — new baskets, fracturing
-correlations, decoupling sectors — and proposes **reading, never orders**. It is a deterministic,
+correlations, sector pairs coupling beyond their norm — and proposes **reading, never orders**. It is a deterministic,
 append-only, fully-offline-testable pipeline that turns public primary sources into a fossil record of
 *leads* a human reads and adjudicates.
 
@@ -17,9 +17,11 @@ Two lead-spawners, a launch consensus-clock, and a set of silent corroboration s
 append-only store; a deterministic fold turns each event stream into a *lead*; a cadence runner
 sequences it all and pushes on state change:
 
-- **§4a excess-correlation (`xcorr`)** — the primary live spawner. Two sector baskets that decouple
-  from their trailing relationship spawn a lead (Schmitt-triggered on a departure *z*, a stress gate
-  freezing crisis-day entries).
+- **§4a excess-correlation (`xcorr`)** — the primary live spawner. Two sector baskets whose
+  market-stripped correlation **rises above its own trailing norm** — a pair coupling beyond its
+  norm — spawn a lead (Schmitt-triggered on a departure *z*, a stress gate freezing crisis-day
+  entries). The trigger is one-sided: a pair whose correlation *collapses* below its norm cannot
+  spawn a lead.
 - **§4b dispersion** — a basket fracturing from within (spectral bipartition of the constituent
   correlation matrix). Wired live in shadow (§9e); the constituent-price vertical (CUSIP-keyed, with
   foreign/cash exclusion) landed with it. Starts the 90-day burn-in; promotion to paging is a human

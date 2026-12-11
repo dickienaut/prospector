@@ -24,6 +24,13 @@ def test_no_entry_from_quiet_below_z_in():
     assert step(QUIET, 1.5, Z_IN, Z_OUT) == (QUIET, None)
 
 
+def test_a_large_negative_z_never_enters():
+    # The trigger is ONE-SIDED (spec §4a: entry z >= z_in). A correlation that COLLAPSES below its norm —
+    # however far — cannot spawn a lead; the docs say so (2026-12-11), and this is what makes it true.
+    for z in (-2.5, -5.0, -50.0):
+        assert step(QUIET, z, Z_IN, Z_OUT) == (QUIET, None)
+
+
 def test_exit_from_active_at_or_below_z_out():
     assert step(ACTIVE, 1.0, Z_IN, Z_OUT) == (QUIET, "exited")  # inclusive at z_out
     assert step(ACTIVE, 0.5, Z_IN, Z_OUT) == (QUIET, "exited")

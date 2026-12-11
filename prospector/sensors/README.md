@@ -12,7 +12,10 @@ an `xcorr.tick`, a `rebalance` — the human owns the verdict. Milestone 4 is "s
 
 - **`xcorr.py`** — §4a excess-correlation, the inter-basket edge detector and the **PRIMARY live
   spawner** (a real `pros run` fired 5 leads on the SPDR grid). Pure pipeline: returns → β-strip →
-  residual correlation → Fisher-z → departure-z vs a frozen baseline. `scan()` is the runner's live
+  residual correlation → Fisher-z → departure-z vs a frozen baseline. **Direction (2026-12-11):** it
+  detects a pair **coupling beyond its norm** — entry is `z >= z_in` (spec §4a), so only a residual
+  correlation that RISES above its trailing baseline spawns; a correlation that collapses (a large
+  negative z) cannot spawn a lead. `scan()` is the runner's live
   driver; a spawn is `shadow=False`, so it pages and counts toward the §8a ceiling. The **stress gate**
   (absolute 0.85, crisis-only — CONTRACT, `docs/decisions/2026-07-02-stress-gate-recalibration.md`)
   freezes a crisis-day entry to a `_system` `xcorr.departure`, never a spawn. Owns the shared
