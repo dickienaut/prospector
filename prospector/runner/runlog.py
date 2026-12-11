@@ -59,7 +59,16 @@ class RunLog:
     config_changed: bool = False
     elapsed_seconds: float | None = None
     ingests: dict = field(default_factory=dict)        # source -> 'ran' | 'skipped' | 'fault'
-    sensors: dict = field(default_factory=dict)        # name   -> 'ran' | 'seeded' | 'slot' | 'fault'
+    sensors: dict = field(default_factory=dict)        # name   -> 'ran' | 'degraded' | 'skipped' | 'seeded' | 'slot' | 'fault'
+    # Source-health R3/R9: the per-basket truth behind `sensors['dispersion']`. ticker -> 'scanned' |
+    # 'no_valid_z' | 'below_coverage' | 'no_prices' | 'not_priceable' | 'fault' | 'unresolved'. 'ran' is
+    # claimed only when EVERY entry is 'scanned'/'no_valid_z'; one healthy basket no longer vouches for
+    # ten dark ones (the 2026-11 blackout: XLK alone kept 'ran' true for 26 nights).
+    dispersion_baskets: dict = field(default_factory=dict)
+    # Source-health R1: this run's price-pull counts — {'sector': {attempted, succeeded}, 'constituent':
+    # {attempted, succeeded, empty, failed: {class: n}, first_failure_at: {class: n}}}. The numbers the
+    # per-constituent tolerance used to throw away; the heartbeat's source-health block reads them.
+    price_pulls: dict = field(default_factory=dict)
     event_counts: dict = field(default_factory=dict)   # event type -> count emitted this tick
     faults: list = field(default_factory=list)         # [{subsystem, message}]
     changed_leads: dict = field(default_factory=dict)  # lead -> [changed {status,shadow,verdict} fields]

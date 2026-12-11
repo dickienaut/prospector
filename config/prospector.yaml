@@ -62,6 +62,15 @@ dispersion:
   window_days: 63          # constituent-correlation window (63d trailing returns per basket)
   baseline_days: 252       # Q baseline mean/std window (departure z reuses xcorr.departure_z on Q)
   min_constituents: 4      # below this many warmed names, no bipartition/Q (degenerate split)
+  # COVERAGE FLOOR (source-health R2, 2026-12-11). Before a basket is scanned, the weight that ACTUALLY
+  # priced must be at least this fraction of the basket's PRICEABLE weight; below it the basket is not
+  # scanned at all (no tick, no spawn, no revert) and raises a `dispersion.coverage:{ticker}` fault.
+  # `min_constituents` above is a COUNT guard and stays; this is the WEIGHT guard it never was (XLC was
+  # scored on 4 of 22 names, ~50% of weight, for 26 nights and passed the count guard every time).
+  # Measured on the frozen record: 1,407 of 1,408 healthy basket-dates (2026-07-10..11-14) priced 100%,
+  # the one exception 94.8% (XLRE 2026-08-18, one name missing); during the outage the best basket short
+  # of whole reached 56.9%. 0.90 tolerates one mid-weight name and sits far from both populations.
+  min_priced_coverage: 0.90
   method: spectral         # spectral|hierarchical bipartition (DEFAULT spectral: small n, pure numpy)
   tick_cadence_days: 7     # weekly dispersion.tick while a lead is active
   # GENEROUS PAYLOAD (CONTRACT §4b, rev8): the dispersion.tick payload banks the substrate for the
@@ -369,6 +378,11 @@ prices:
                             # not per-second — do NOT raise this: a lower per-second rate keeps
                             # accidental bursts (re-runs, retries) from stacking inside one hour and
                             # tripping the 50/hr cap. Throttle + 429/403 backoff mirror EdgarClient.
+  # SOURCE-LEVEL FAULT (source-health R1, 2026-12-11). Constituent pulls tolerate a single name's
+  # failure silently (a coverage gap, by design). But a PATTERN is a source problem and pages once:
+  # any 429 (rate-limited), any 401/403 (unauthorised), or — this knob — the remaining failures
+  # (404s, transport errors, empty frames) exceeding this share of the constituent pulls attempted.
+  systemic_failure_share: 0.20
 
 edgar:
   user_agent: "Prospector/1.0 (lyle@alphalabsengineering.com)"

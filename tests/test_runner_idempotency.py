@@ -43,8 +43,17 @@ XLK_ROW = [1234, "S000006415", "C000019213", "XLK"]
 NEW_ROW = [5678, "S000099999", "C000099999", "NEWX"]
 
 
+# The rest of the configured sector universe (DECLARED SYNTHETIC ids), so the map resolves every sector as
+# it does live. A map that drops ten sectors is what source-health R9 faults on EVERY tick — a fault is
+# re-recorded each run by design, so it would make "a re-tick writes nothing new" unprovable here.
+_UNIVERSE_FILL = [[9000 + i, f"S0009900{i:02d}", f"C0009900{i:02d}", t] for i, t in enumerate(
+    ["XLC", "XLY", "XLP", "XLE", "XLF", "XLV", "XLI", "XLB", "XLRE", "XLU"], start=1)]
+
+
 def _mf_bytes(rows):
-    return json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"], "data": rows}).encode()
+    have = {str(r[3]).upper() for r in rows}
+    data = list(rows) + [r for r in _UNIVERSE_FILL if r[3] not in have]
+    return json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"], "data": data}).encode()
 
 
 class _FakeClock:
