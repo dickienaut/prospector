@@ -75,6 +75,15 @@ produce identical events.
   §4b "shadow never pages" CONTRACT is untouched. **xcorr leads are skipped on a run the stress gate
   froze** (`runlog.xcorr_stress_frozen`): an active pair emits nothing by CONTRACT there. A run where
   xcorr was skipped or faulted is not exempt. See `docs/decisions/2026-12-11-stale-active-lead-fault.md`.
+- **The heartbeat reports the week (2026-12-11, source-health R5/R6/R10/R11).** `_email_context` loads
+  every run-log since the previous heartbeat (`runlog.run_logs_since`, plus this run, whose log is not
+  yet written) and `views.source_health` folds them: nights completed against nights expected (a night
+  with events but no run-log is a run that died), baskets scanned, constituent pulls, stale leads, and
+  every page-worthy fault key in the window. **Health is DEGRADED on any of those**, not just on the
+  sending run's faults. `views.lead_changes_since` adds a spawn/revert digest that includes shadow
+  leads (a digest, never a page). The body's fault list is split by category BEFORE it is limited, and
+  `heartbeat_is_due` counts **UTC calendar days** — `timedelta.days >= 7` fired every 8 days. See
+  `docs/decisions/2026-12-11-heartbeat-source-health-and-weekly-cadence.md`.
 
 ## See also
 
