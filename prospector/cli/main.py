@@ -462,6 +462,136 @@ def identity_queue(store_path):
 # Writes ONLY under backtest/ (own store root + registry). Not a run-now surface: it replays
 # frozen history for calibration, never recomputes the live record.
 
+def _code_tag() -> str:
+    """The code the replay ran under, for its provenance: `git describe` of this checkout (production
+    runs from a tag, so there it IS the tag), `-dirty` when the tree has uncommitted changes. 'unknown'
+    when git cannot say — recorded as such, never guessed."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent), "describe", "--tags", "--always", "--dirty"],
+            capture_output=True, text=True, timeout=10)
+        return out.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+@cli.group("replay")
+def replay_group():
+    """Recompute a CLOSED past window from frozen inputs into replay/ — never into the live record."""
+
+
+@replay_group.command("dispersion")
+@click.option("--from", "from_date", required=True, help="First night of the window (ISO date).")
+@click.option("--to", "to_date", required=True, help="Last night of the window (ISO date), in the past.")
+@click.option("--no-pull", is_flag=True,
+              help="Offline: compute from the prices already frozen under the replay root; pull nothing.")
+@_store_option
+def replay_dispersion(from_date, to_date, no_pull, store_path):
+    """Rebuild what the dispersion pass would have computed on each night of a past gap.
+
+    Reads that night's FROZEN holdings and SEC ticker map from the store, pulls each constituent's prices
+    ONCE (frozen under the replay root, never re-pulled), and runs the same sensor functions the live
+    pass uses, walking each basket's trigger state forward from its real state the day before --from.
+
+    Writes ONLY under <store>/replay/dispersion-<from>_<to>/: one JSON file per basket per night (the
+    full tick-shaped payload, for quiet baskets too) and summary.json (every would-have-been spawn and
+    revert; per basket, the replayed state on the last night against the live record's). It appends no
+    event and never touches the live record. Re-running it over the same frozen inputs produces
+    byte-identical output; it can be deleted and re-run.
+
+    Two fidelity limits. (1) Prices pulled now are adjusted as of now, so returns are nearly but not
+    provably identical to what would have been frozen then. (2) A constituent since delisted or renamed
+    may not pull and is reported as a coverage gap — this grows with time, so run the replay within
+    weeks of the gap, not months. It also computes under today's config, not each night's.
+
+    Not a run-now surface: the window must be closed (--to before today, UTC) and nothing in the live
+    store is recomputed. See docs/decisions/2026-12-11-gap-replay-derived-record.md."""
+    from prospector.replay import dispersion as replay_mod
+    from prospector.store.layout import replay_run_root
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    try:
+        nights = replay_mod.window_dates(from_date, to_date)
+    except (replay_mod.ReplayError, ValueError) as e:
+        raise click.ClickException(str(e))
+    if to_date >= today:
+        raise click.ClickException(
+            f"--to {to_date} is not in the past (today is {today} UTC) — a replay covers a CLOSED window "
+            "only; it is not a way to recompute the live record (no run-now surfaces).")
+
+    live = _layout(store_path)
+    cfg, cfg_hash = load_config(_CONFIG_PATH)
+    try:
+        replay = StoreLayout(replay_run_root(live.root, replay_mod.replay_name(from_date, to_date)),
+                             kind="replay")
+    except ValueError as e:
+        raise click.ClickException(str(e))
+    if not live.registry_path().is_file():
+        raise click.ClickException(f"no registry at {live.registry_path()} — is --store right?")
+    # The live record is READ, never written: a read-only connection, opened and PROBED before a single
+    # price is pulled, so a registry that cannot be read costs no pulls. (SQLite opens a WAL database
+    # read-only only while its -shm sidecar exists; without it the open fails with a bare "unable to
+    # open database file", which is turned into a sentence here.)
+    import sqlite3
+    try:
+        registry = Registry(live.registry_path(), readonly=True)
+        registry.conn.execute("SELECT 1 FROM events LIMIT 1").fetchone()
+    except sqlite3.OperationalError as e:
+        raise click.ClickException(
+            f"cannot read the live registry read-only ({e}). SQLite opens a WAL database read-only only "
+            f"while its -shm sidecar exists beside {live.registry_path().name}; it does after any run or "
+            "dashboard view. Nothing was pulled or written.")
+    try:
+        _replay_dispersion(live, replay, registry, cfg, cfg_hash, from_date, to_date, no_pull)
+    finally:
+        registry.close()
+
+
+def _replay_dispersion(live, replay, registry, cfg, cfg_hash, from_date, to_date, no_pull):
+    """The two phases of `pros replay dispersion`, under an already-open READ-ONLY registry."""
+    from prospector.ingest.prices import PriceIngest, PriceIngestError
+    from prospector.replay import dispersion as replay_mod
+
+    nights = replay_mod.window_dates(from_date, to_date)
+    if not no_pull:
+        _load_dotenv()
+        source = (cfg.get("prices") or {}).get("primary", "yahoo")
+        api_token = os.environ.get("TIINGO_API_TOKEN")
+        if source == "tiingo" and not api_token:
+            raise click.ClickException(
+                "TIINGO_API_TOKEN unset but prices.primary is tiingo — set it in .env or the environment, "
+                "or pass --no-pull to compute from prices already frozen under the replay root.")
+        symbols = replay_mod.plan_symbols(live, cfg, nights)
+        ingest = PriceIngest(replay, api_token=api_token,
+                             max_per_sec=float((cfg.get("prices") or {}).get("max_requests_per_sec", 2.0)))
+        try:
+            manifest = replay_mod.pull_prices(replay, ingest, cfg, symbols, from_date, to_date)
+        except PriceIngestError as e:
+            raise click.ClickException(str(e))
+        entries = manifest["symbols"].values()
+        n_failed = sum(1 for e in entries if e["status"] == "failed")
+        click.echo(f"prices: {len(symbols)} symbols · {len(symbols) - n_failed} frozen · {n_failed} failed "
+                   f"({manifest['start']} to {manifest['end']})")
+
+    summary = replay_mod.compute(live, replay, registry, cfg, cfg_hash, from_date, to_date,
+                                 code_tag=_code_tag())
+
+    click.echo(f"replayed {len(summary['nights'])} nights x {len(summary['baskets'])} baskets -> {replay.root}")
+    click.echo("outcomes: " + " · ".join(f"{k} {v}" for k, v in summary["status_counts"].items()))
+    if summary["edges"]:
+        for e in summary["edges"]:
+            what = "would have SPAWNED" if e["edge"] == "entered" else "would have REVERTED"
+            click.echo(f"  {e['date']}  {e['ticker']}  {what}  z={e['z']}")
+    else:
+        click.echo("  no spawn or revert would have fired in the window")
+    for f in summary["final_state"]:
+        if f["agrees"] is False:
+            click.echo(f"  {f['ticker']}: replayed {f['replayed_state_at_to']} on {to_date}, "
+                       f"live record says {f['live_state_at_to']}")
+    click.echo(f"summary: {replay.replay_summary_path()}")
+
+
 @cli.command("backtest")
 @click.option("--from", "from_date", required=True, help="Window start (ISO date).")
 @click.option("--to", "to_date", required=True, help="Window end (ISO date).")

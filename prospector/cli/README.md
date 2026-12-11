@@ -14,6 +14,9 @@ and invoke one cadence tick. **Built.** The command tree itself is pinned by tes
   §2 manual queue's human path — EDGAR-verified, no bypass), `pros store reindex` (rebuilds
   `registry.sqlite` from the `events/`+`snapshots/` trees), and `pros run` (one cadence
   tick). `pros backtest` replays frozen history and writes **only** under `backtest/`.
+  `pros replay dispersion --from … --to … [--no-pull]` (source-health R7) recomputes a **closed past
+  gap** of the dispersion pass from frozen inputs and writes **only** under `replay/`: it appends no
+  event, opens the registry read-only, and refuses a window that is not in the past.
   Also holds `_load_dotenv` — the one place a secret (`TIINGO_API_TOKEN`) enters the process
   env; it rides the Authorization header, never config.
 
@@ -22,7 +25,9 @@ and invoke one cadence tick. **Built.** The command tree itself is pinned by tes
 - **No run-now surface (CONTRACT, CLAUDE.md).** `pros store reindex` recomputes *nothing* —
   it rebuilds the index from the fossil record, so it is **repair, not run-now**. `pros run`
   is **one tick invoked by cron** (scheduling itself is M7), not an on-demand recompute; there
-  is deliberately no flag to recompute or capture on demand.
+  is deliberately no flag to recompute or capture on demand. `pros replay dispersion` is in the
+  class of `pros backtest`: a closed past window, a separate root, never the live record
+  (`docs/decisions/2026-12-11-gap-replay-derived-record.md`).
 - **Firewall (CONTRACT).** Nothing here reads a portfolio or `portfolio.yaml`, and no command
   places, sizes, or recommends a trade. The human records a *verdict* (`yes` · `watch` ·
   `off-thesis-real` · `noise`); a lead graduates to the portfolio system by hand, one-way.

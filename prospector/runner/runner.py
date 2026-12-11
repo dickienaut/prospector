@@ -43,7 +43,8 @@ from prospector.ingest.edgar import (SOI_AMBIGUOUS, SOI_ERROR, SubmissionsIncomp
                                      SubmissionsShapeError, classify_soi_target, latest_prospectus,
                                      prospectus_history)
 from prospector.ingest import capture
-from prospector.ingest.holdings import (MembershipSnapshot, priceable_members, priced_coverage,
+from prospector.ingest.holdings import (MembershipSnapshot, priceable_coverage, priceable_members,
+                                        priced_coverage,
                                          weight_covering_members)
 from prospector.ingest.prices import (CALENDAR_PER_TRADING_DAY, PriceIngestError, build_panel,
                                        guard_live_source, required_pull_start)
@@ -1060,9 +1061,7 @@ def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: Run
             # on the survivors, so it can cross z_in on a universe nobody chose (XLC ran on four names
             # for 26 nights). Not scanned: no tick, no spawn, no revert.
             priced_ids = set(panel.columns)
-            priceable_weight = sum(float(m["weight"]) for m in priceable)
-            priced_weight = sum(float(m["weight"]) for m in priceable if m["identifier"] in priced_ids)
-            achieved = priced_weight / priceable_weight if priceable_weight > 0.0 else 0.0
+            achieved = priceable_coverage(priceable, priced_ids)
             if achieved < floor:
                 baskets[ticker] = "below_coverage"
                 n_priced = sum(1 for m in priceable if m["identifier"] in priced_ids)

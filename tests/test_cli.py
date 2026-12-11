@@ -48,7 +48,13 @@ def test_command_tree_is_exactly_the_contract_surface():
     # `backup` and `store verify-restore` are READS of the store (durability mirror + restore proof) —
     # they compute nothing new and write only to external targets / a throwaway scratch, so they are in
     # the same allowed class as `store reindex`, NOT run-now surfaces (CLAUDE.md no-run-now CONTRACT).
-    assert set(cli.commands) == {"store", "lead", "verdict", "identity", "backtest", "run", "backup"}
+    # `replay` (source-health R7) recomputes a CLOSED past window from frozen inputs and writes only
+    # under replay/ — the same allowed class as backtest: it never recomputes the live record, appends
+    # no event, and refuses a window that is not in the past
+    # (docs/decisions/2026-12-11-gap-replay-derived-record.md).
+    assert set(cli.commands) == {"store", "lead", "verdict", "identity", "backtest", "run", "backup",
+                                 "replay"}
+    assert set(cli.commands["replay"].commands) == {"dispersion"}
     # `store lock-path` (a pure read — prints the run.lock path) and `store lock-run` (acquire the
     # single-writer lock, run a command under it — the M7-04 deploy coordinator) are store MAINTENANCE, not
     # run-now surfaces: neither recomputes the live record (the no-run-now CONTRACT holds, like reindex).
