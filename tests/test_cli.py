@@ -75,7 +75,8 @@ def test_lead_list_shows_spawned_lead(runner, spawned, store_root):
     lines = [l for l in result.output.splitlines() if l]
     assert len(lines) == 1  # _system is infra, never a lead
     fields = lines[0].split("\t")
-    assert fields == ["ld_cli", "XLK×XLU", "active", "-", "none", "3.1", "2"]
+    # trailing column (source-health R4): the DATE of the newest tick-class event, so age shows here
+    assert fields == ["ld_cli", "XLK×XLU", "active", "-", "none", "3.1", "2", "2026-07-02"]
 
 
 def test_lead_list_missing_store_neither_crashes_nor_creates(runner, tmp_path):

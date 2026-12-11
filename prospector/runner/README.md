@@ -67,11 +67,28 @@ produce identical events.
   outcome: `sensors["dispersion"]` is `"ran"` only when ALL of them were scanned, else `"degraded"`.
   Every key is stable (no URL, count or date), so each pages once and then rides the heartbeat. See
   `docs/decisions/2026-12-11-source-health-price-fault-and-coverage-floor.md`.
+- **Stale active leads (2026-12-11, source-health R4).** After every sensor pass, `_check_stale_leads`
+  faults each `active` lead (shadow included) whose newest tick-class event (`xcorr.tick`,
+  `xcorr.departure`, `dispersion.tick`) is more than `schedule.stale_lead_days` UTC calendar days old:
+  `lead.stale:{lead}`, `operational`, so it pages once and then rides the heartbeat. It is a fault about
+  the RUNNER, not a lead state change — no lead event is written and the fold gains no clock, so the
+  §4b "shadow never pages" CONTRACT is untouched. **xcorr leads are skipped on a run the stress gate
+  froze** (`runlog.xcorr_stress_frozen`): an active pair emits nothing by CONTRACT there. A run where
+  xcorr was skipped or faulted is not exempt. See `docs/decisions/2026-12-11-stale-active-lead-fault.md`.
 - **Every scanned basket leaves a record (2026-12-11, source-health R8).** After a basket is scanned,
   `_record_dispersion_observation` appends one compact `dispersion.observation` to `_system` — quiet or
   active — guarded on `(series_id, as_of)`, so a same-day re-run or a weekend run (the price date has
   not moved) writes nothing. A record, not a signal: no lead state, no trigger type, no page. See
   `docs/decisions/2026-12-11-dispersion-observation-every-scanned-basket.md`.
+- **The heartbeat reports the week (2026-12-11, source-health R5/R6/R10/R11).** `_email_context` loads
+  every run-log since the previous heartbeat (`runlog.run_logs_since`, plus this run, whose log is not
+  yet written) and `views.source_health` folds them: nights completed against nights expected (a night
+  with events but no run-log is a run that died), baskets scanned, constituent pulls, stale leads, and
+  every page-worthy fault key in the window. **Health is DEGRADED on any of those**, not just on the
+  sending run's faults. `views.lead_changes_since` adds a spawn/revert digest that includes shadow
+  leads (a digest, never a page). The body's fault list is split by category BEFORE it is limited, and
+  `heartbeat_is_due` counts **UTC calendar days** — `timedelta.days >= 7` fired every 8 days. See
+  `docs/decisions/2026-12-11-heartbeat-source-health-and-weekly-cadence.md`.
 
 ## See also
 

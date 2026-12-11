@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from datetime import date, timedelta
 from typing import Iterable, Mapping
 
 from prospector.fold.fold import active_nonshadow, fold
@@ -52,7 +53,72 @@ def _days_between(earlier: str | None, later: str | None) -> int | None:
         return None
 
 
+def _calendar_days_between(earlier: str | None, later: str | None) -> int | None:
+    """UTC CALENDAR days from `earlier` to `later`, or None if either is missing/unparseable. Unlike
+    `_days_between` (elapsed 24h periods) this does not move with the second a run happens to start: a
+    daily run that begins one second earlier than yesterday's still counts one day. Staleness is counted
+    this way so a threshold of N days means N missed nightly runs, never N-and-a-jitter."""
+    if not earlier or not later:
+        return None
+    try:
+        return (parse_ts(later).date() - parse_ts(earlier).date()).days
+    except Exception:
+        return None
+
+
 # --- the lead-state panels (folds of the event record) ------------------------------------------
+
+# Source-health R4. The events that prove a sensor LOOKED at an active lead on a run: the per-run ticks
+# of both spawners, plus xcorr's departure (written with the spawn). A lead's newest one of these is its
+# "last tick". Deliberately NOT lead.spawned / *.reverted / corroborations / verdicts: those are state
+# or accretion, and an accretion landing on a lead says nothing about whether its sensor is still alive.
+TICK_CLASS_TYPES = ("xcorr.tick", "xcorr.departure", "dispersion.tick")
+
+
+def last_tick_ts(rows: Iterable[Mapping]) -> str | None:
+    """The ts of a lead's newest tick-class event (`TICK_CLASS_TYPES`), or None if it has none. Read
+    beside the fold, never inside it: the fold is a pure function of events with no clock, and it stays
+    that way (source-health R4) — age is a property of the READ, computed against the reader's `now`."""
+    last = None
+    for r in rows:
+        if r["type"] in TICK_CLASS_TYPES and (last is None or r["ts"] > last):
+            last = r["ts"]
+    return last
+
+
+def last_tick_by_lead(registry) -> dict:
+    """`{lead -> its last tick-class ts (or None)}` for every real lead — the read surfaces' age column
+    (`pros lead list`, the dashboard lead tables, the board snapshot)."""
+    return {lead: last_tick_ts(registry.events_for_lead(lead))
+            for lead in registry.all_leads() if lead != SYSTEM_LEAD}
+
+
+def stale_active_leads(registry, now: str, stale_days: int, *, skip_spawners: Iterable[str] = ()) -> list[dict]:
+    """Source-health R4 — every ACTIVE lead (shadow included) whose last tick-class event is more than
+    `stale_days` UTC calendar days before `now`. An active lead is ticked on every run by its sensor, so
+    one that has stopped ticking means the sensor stopped reaching it (the 2026-11 blackout left two
+    dispersion leads `active` on a four-week-old z, indistinguishable from healthy ones).
+
+    `skip_spawners` exempts a whole spawner for this read — the runner passes `("xcorr",)` on a run the
+    stress gate froze, where an active xcorr pair emits nothing BY CONTRACT (§4a).
+
+    A lead with no tick-class event at all is aged from its spawn; one with neither is skipped — its age
+    cannot be attributed, and a guessed age presented as fact is worse than no row."""
+    skip = frozenset(skip_spawners)
+    out = []
+    for lead in registry.all_leads():
+        if lead == SYSTEM_LEAD:
+            continue
+        rows = registry.events_for_lead(lead)
+        state = fold(rows)
+        if state.get("status") != "active" or state.get("spawner") in skip:
+            continue
+        last = last_tick_ts(rows) or state.get("spawned_at")
+        age = _calendar_days_between(last, now)
+        if age is not None and age > int(stale_days):
+            out.append({"lead": lead, "display": state.get("display"), "spawner": state.get("spawner"),
+                        "shadow": bool(state.get("shadow")), "last_tick": last, "age_days": age})
+    return out
 
 
 def fold_all_leads(registry) -> list[dict]:
@@ -148,7 +214,7 @@ def capture_inventory_counts(states: Iterable[dict]) -> dict:
 # --- the _system panels (faults, launches, coverage, run history) -------------------------------
 
 
-def fault_log(registry, limit: int = 100) -> list[dict]:
+def fault_log(registry, limit: int | None = 100) -> list[dict]:
     """The fault log — every `fault` event, most recent first. Carries the §10 `category` (operational |
     review-advisory, default operational for legacy faults) + `on_live_lead`, so the email and the
     dashboard render the two classes distinctly: an OPERATIONAL fault is 'something broke, go fix it' (it
@@ -162,7 +228,132 @@ def fault_log(registry, limit: int = 100) -> list[dict]:
                     "message": p.get("message"), "category": p.get("category", "operational"),
                     "on_live_lead": bool(p.get("on_live_lead", False))})
     out.sort(key=lambda e: e["ts"], reverse=True)
-    return out[:limit]
+    return out if limit is None else out[:limit]
+
+
+def fault_log_by_category(registry, limit: int = 20) -> tuple[list[dict], list[dict]]:
+    """The fault log split by §10 category FIRST, then limited: `(operational, review_advisory)`, each
+    most-recent-first and at most `limit` long (source-health R10).
+
+    The order matters. Taking the newest N faults and partitioning afterwards lets one class crowd the
+    other out: every run writes ~20 review-advisories on a single `ts`, so "the 20 newest faults" is one
+    run's advisories and an operational fault from any earlier run never reaches the heartbeat body."""
+    everything = fault_log(registry, limit=None)
+    op = [f for f in everything if f.get("category", "operational") != "review-advisory"]
+    adv = [f for f in everything if f.get("category") == "review-advisory"]
+    return op[:limit], adv[:limit]
+
+
+def lead_changes_since(registry, since_ts: str | None) -> list[dict]:
+    """Source-health R6 — every lead that SPAWNED or REVERTED after `since_ts` (ever, when None), shadow
+    leads INCLUDED, with its current folded state and latest z. The heartbeat's "since last heartbeat"
+    digest: a non-shadow change already pushed when it happened; a shadow dispersion change does not, by
+    CONTRACT (§4b), and still does not — this is a digest on the existing weekly cadence, never a page.
+    Most recent change first."""
+    out = []
+    for lead in registry.all_leads():
+        if lead == SYSTEM_LEAD:
+            continue
+        rows = registry.events_for_lead(lead)
+        changes = [{"what": "spawned" if r["type"] == "lead.spawned" else "reverted", "ts": r["ts"]}
+                   for r in rows
+                   if (r["type"] == "lead.spawned" or r["type"].endswith(".reverted"))
+                   and (since_ts is None or r["ts"] > since_ts)]
+        if not changes:
+            continue
+        state = fold(rows)
+        out.append({"lead": lead, "display": state.get("display"), "spawner": state.get("spawner"),
+                    "shadow": bool(state.get("shadow")), "status": state.get("status"),
+                    "latest_z": state.get("latest_z"), "changes": changes})
+    out.sort(key=lambda c: (c["changes"][-1]["ts"], c["lead"]), reverse=True)
+    return out
+
+
+def _fault_label(f: Mapping) -> str:
+    """How a fault is NAMED in the health line: its stable `key` (the nuisance-suppression identity — no
+    URL, count or date), else its subsystem. A key that does not already begin with the subsystem is
+    shown beside it, so `XLK:429` reads as `sensor.dispersion [XLK:429]`."""
+    sub, key = f.get("subsystem") or "unknown", f.get("key")
+    if not key:
+        return sub
+    return key if str(key).startswith(sub) else f"{sub} [{key}]"
+
+
+_BASKET_SCANNED = "scanned"
+
+
+def source_health(run_logs: Iterable[Mapping], event_dates: Iterable[str], since_ts: str | None,
+                  now: str, page_worthy) -> dict:
+    """Source-health R5 — what the runs SINCE THE PREVIOUS HEARTBEAT say about the sources and sensors,
+    for the heartbeat body. Pure over already-loaded records: `run_logs` are the run-log dicts written
+    after `since_ts` (oldest first, the SENDING run last — the runner appends it, since its own log is not
+    written until after the email), `event_dates` the UTC dates on which any event was appended in the
+    window, `page_worthy` the ONE §10 predicate (`fault_taxonomy.page_worthy_faults`, passed in so this
+    module needs no import from the runner package).
+
+    Why a window and not one run: the heartbeat used to read Health from the SENDING run alone, so a
+    fault that paged on Tuesday was followed by an OK heartbeat on Sunday, and four heartbeats read OK
+    across the 2026-11 blackout.
+
+    Returns:
+      - `nights_expected` / `nights_with_run` — one run is expected per UTC calendar night from the night
+        after the previous heartbeat through tonight; `nights_killed` are the nights with EVENTS but no
+        run record (a run that started and died), `nights_missing` the nights with neither;
+      - `page_worthy` — each distinct page-worthy fault in the window: `{label, runs, first, last}`;
+      - `latest` — the sending run's own account: `sensors`, `baskets` (scanned / resolvable / the ones
+        not scanned, by name), `pulls` (constituent pulls succeeded / attempted), `stale_leads`,
+        `xcorr_stress_frozen`. A field the run-log does not carry (a log written before the field
+        existed) is None — rendered as "not recorded", never as healthy."""
+    logs = [dict(l) for l in run_logs]
+    end = parse_ts(now).date()
+    if since_ts:
+        start = parse_ts(since_ts).date() + timedelta(days=1)
+    else:
+        dates = sorted(l["date"] for l in logs if l.get("date"))
+        start = date.fromisoformat(dates[0]) if dates else end
+    if start > end:      # a second heartbeat on the same night (a manual --heartbeat): tonight is the window
+        start = end
+    nights = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
+    ran = {l.get("date") for l in logs}
+    had_events = set(event_dates)
+    killed = [d for d in nights if d not in ran and d in had_events]
+    missing = [d for d in nights if d not in ran and d not in had_events]
+
+    seen: dict[str, dict] = {}
+    for l in logs:
+        for f in page_worthy(l.get("faults") or []):
+            label = _fault_label(f)
+            entry = seen.setdefault(label, {"label": label, "runs": 0, "first": l.get("date"),
+                                            "last": l.get("date"), "_run": None})
+            if entry["_run"] != l.get("run_id"):       # count RUNS a fault appeared in, not occurrences
+                entry["runs"] += 1
+                entry["_run"] = l.get("run_id")
+            entry["last"] = l.get("date")
+    faults = sorted(({k: v for k, v in e.items() if k != "_run"} for e in seen.values()),
+                    key=lambda e: (-e["runs"], e["label"]))
+
+    latest = logs[-1] if logs else {}
+    baskets_raw = latest.get("dispersion_baskets")
+    baskets = None
+    if isinstance(baskets_raw, Mapping):
+        resolvable = {t: s for t, s in baskets_raw.items() if s != "unresolved"}
+        baskets = {"scanned": sum(1 for s in resolvable.values() if s == _BASKET_SCANNED),
+                   "resolvable": len(resolvable), "configured": len(baskets_raw),
+                   "not_scanned": {t: s for t, s in sorted(baskets_raw.items()) if s != _BASKET_SCANNED}}
+    pulls_raw = (latest.get("price_pulls") or {}).get("constituent") if "price_pulls" in latest else None
+    pulls = None
+    if isinstance(pulls_raw, Mapping):
+        pulls = {"attempted": int(pulls_raw.get("attempted", 0)), "succeeded": int(pulls_raw.get("succeeded", 0))}
+
+    return {
+        "since": since_ts, "window_start": nights[0], "window_end": nights[-1],
+        "nights_expected": len(nights), "nights_with_run": len([d for d in nights if d in ran]),
+        "nights_killed": killed, "nights_missing": missing, "runs": len(logs),
+        "page_worthy": faults,
+        "latest": {"sensors": latest.get("sensors"), "baskets": baskets, "pulls": pulls,
+                   "stale_leads": latest.get("stale_leads") if "stale_leads" in latest else None,
+                   "xcorr_stress_frozen": bool(latest.get("xcorr_stress_frozen", False))},
+    }
 
 
 def launch_panel(registry) -> list[dict]:
@@ -250,7 +441,10 @@ def heartbeat(runs: Iterable[Mapping], now: str, last_heartbeat_sent: str | None
     runs = list(runs)
     last_run = runs[0] if runs else None
     ever = last_heartbeat_sent is not None
-    silence = _days_between(last_heartbeat_sent, now) if ever else None
+    # UTC CALENDAR days — the SAME clock `runner.heartbeat_is_due` gates on (source-health R11; one clock,
+    # one source). Elapsed 24h periods read a weekly send as "6d ago" whenever tonight's run starts a
+    # second before last week's, which is the jitter that made the weekly heartbeat fire every 8 days.
+    silence = _calendar_days_between(last_heartbeat_sent, now) if ever else None
     ok = ever and silence is not None and silence <= int(floor_days)
     catch_up = ever and silence is not None and silence > int(floor_days)
     if not ever:
