@@ -8,7 +8,9 @@ and invoke one cadence tick. **Built.** The command tree itself is pinned by tes
 ## Modules
 
 - **`main.py`** — the whole Click command tree (`cli`). Read surfaces: `pros lead list` /
-  `lead show` (folds of a lead's events), `pros identity queue`. Write paths (only four):
+  `lead show` (folds of a lead's events), `pros identity queue`. `lead list`'s trailing column is the
+  **date of the lead's newest tick-class event** (2026-12-11, source-health R4), so an `active` lead on
+  an old z reads as old. Write paths (only four):
   `pros verdict <lead> <value>` (appends a `verdict` event; a changed mind *supersedes* via
   `superseded_by`, never edits), `pros identity resolve <ticker> --series-id S######` (the
   §2 manual queue's human path — EDGAR-verified, no bypass), `pros store reindex` (rebuilds
