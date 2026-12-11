@@ -67,6 +67,11 @@ produce identical events.
   outcome: `sensors["dispersion"]` is `"ran"` only when ALL of them were scanned, else `"degraded"`.
   Every key is stable (no URL, count or date), so each pages once and then rides the heartbeat. See
   `docs/decisions/2026-12-11-source-health-price-fault-and-coverage-floor.md`.
+- **Every scanned basket leaves a record (2026-12-11, source-health R8).** After a basket is scanned,
+  `_record_dispersion_observation` appends one compact `dispersion.observation` to `_system` — quiet or
+  active — guarded on `(series_id, as_of)`, so a same-day re-run or a weekend run (the price date has
+  not moved) writes nothing. A record, not a signal: no lead state, no trigger type, no page. See
+  `docs/decisions/2026-12-11-dispersion-observation-every-scanned-basket.md`.
 
 ## See also
 

@@ -24,6 +24,10 @@ an `xcorr.tick`, a `rebalance` — the human owns the verdict. Milestone 4 is "s
   the **generous-payload CONTRACT** (§4b rev8): the `dispersion.tick` banks full membership +
   sub-cluster assignment + correlation structure so the deferred v2 proto-cluster layer can thaw
   backward — you cannot backfill a payload you did not capture.
+  `dispersion_observation_payload` (2026-12-11, source-health R8) is the **compact** sibling: the
+  scalar reading of one basket on one price date, which the runner writes to `_system` for every
+  scanned basket, quiet or active. It carries no membership or correlation structure and is never lead
+  state; `scan()` returns `n_matrix`, `q_baseline` and `state` so the runner can build it.
 - **`launch.py`** — §4c launch detection + two-phase recording (the consensus clock). Diffs two frozen
   `company_tickers_mf.json` snapshots; a new `(symbol, seriesId)` is a registration. A launch
   timestamp **cannot be backfilled**, so this runs continuously and nails `detected_at` before
