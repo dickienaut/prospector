@@ -67,6 +67,14 @@ produce identical events.
   outcome: `sensors["dispersion"]` is `"ran"` only when ALL of them were scanned, else `"degraded"`.
   Every key is stable (no URL, count or date), so each pages once and then rides the heartbeat. See
   `docs/decisions/2026-12-11-source-health-price-fault-and-coverage-floor.md`.
+- **Stale active leads (2026-12-11, source-health R4).** After every sensor pass, `_check_stale_leads`
+  faults each `active` lead (shadow included) whose newest tick-class event (`xcorr.tick`,
+  `xcorr.departure`, `dispersion.tick`) is more than `schedule.stale_lead_days` UTC calendar days old:
+  `lead.stale:{lead}`, `operational`, so it pages once and then rides the heartbeat. It is a fault about
+  the RUNNER, not a lead state change — no lead event is written and the fold gains no clock, so the
+  §4b "shadow never pages" CONTRACT is untouched. **xcorr leads are skipped on a run the stress gate
+  froze** (`runlog.xcorr_stress_frozen`): an active pair emits nothing by CONTRACT there. A run where
+  xcorr was skipped or faulted is not exempt. See `docs/decisions/2026-12-11-stale-active-lead-fault.md`.
 - **Every scanned basket leaves a record (2026-12-11, source-health R8).** After a basket is scanned,
   `_record_dispersion_observation` appends one compact `dispersion.observation` to `_system` — quiet or
   active — guarded on `(series_id, as_of)`, so a same-day re-run or a weekend run (the price date has

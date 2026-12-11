@@ -566,6 +566,15 @@ def _run_sensors(deps: RunnerDeps, store, now: str, date: str, faults: list, run
         runlog.sensors["rebalance"] = "fault"
         _emit_fault(store, "sensor.rebalance", e, now, faults)
 
+    # Source-health R4 — STALE ACTIVE LEADS, after every sensor pass has had its chance to tick. An
+    # active lead its sensor stopped reaching is a plumbing fault about the RUNNER, not a lead state
+    # change, so it is `operational` and pages even for a shadow lead (§4b is untouched: no lead event is
+    # written, the fold does not move). In its own boundary — a failure of the check is itself a fault.
+    try:
+        _check_stale_leads(deps, store, now, faults, runlog)
+    except Exception as e:
+        _emit_fault(store, "lead.stale.check", e, now, faults)
+
     # 4. IDENTITY RETRIES (§9-run-order-4). Drain the retry-then-manual queue; nothing evaporates.
     try:
         machine.run_retries()
@@ -747,11 +756,48 @@ def _run_xcorr(deps: RunnerDeps, store, now: str, faults: list, runlog: RunLog, 
         return
     ticker_to_series_id, unresolved = _universe_resolution(deps.cfg, current_mf)
     last_event_types = _xcorr_last_event_types(deps)
-    xcorr_sensor.scan(panel, ticker_to_series_id, deps.cfg, now, last_event_types, store.append)
+    summary = xcorr_sensor.scan(panel, ticker_to_series_id, deps.cfg, now, last_event_types, store.append)
+    # Source-health R4: on a stress-frozen pass an active pair emits nothing by CONTRACT (§4a), so the
+    # stale-lead check must not read that silence as a dead sensor. Carried on the run-log for the check.
+    runlog.xcorr_stress_frozen = bool((summary or {}).get("stress_frozen"))
     # Source-health R9: the scan `continue`s past any pair with an unresolved sector, so 'ran' would
     # overstate it — the pass ran on a REDUCED grid. 'degraded' says so (the fault that names the ticker
     # was already raised by `_check_universe_resolution`).
     runlog.sensors["xcorr"] = "degraded" if unresolved else "ran"
+
+
+def _check_stale_leads(deps: RunnerDeps, store, now: str, faults: list, runlog: RunLog) -> None:
+    """Source-health R4 — fault every ACTIVE lead whose newest tick-class event (`xcorr.tick`,
+    `xcorr.departure`, `dispersion.tick`) is more than `schedule.stale_lead_days` (DEFAULT 3) UTC calendar
+    days old. Both sensors tick an active lead on EVERY run, weekends included (the tick's `ts` is the
+    run's `now`, not the price date), so a lead that stops ticking is a sensor that stopped reaching it:
+    a refused price source, a basket under the coverage floor, a universe ticker that no longer resolves.
+    The 2026-11 blackout left two dispersion leads `active` on a z from 2026-11-14 for four weeks and
+    nothing said so.
+
+    One `operational` fault per stale lead, key `lead.stale:{lead}` (stable — the age lives only in the
+    message), `lead=` set. It pages once and then rides the heartbeat while the lead stays stale.
+
+    THE EXEMPTION: a stress-frozen xcorr pass emits nothing for an already-active pair by CONTRACT
+    (§4a), so on such a run xcorr leads are skipped — otherwise three stressed days would page every
+    live xcorr lead during a market crisis with nothing broken. The first unfrozen run ticks them again
+    BEFORE this check runs, so the thaw raises nothing either. A run where xcorr was skipped or faulted
+    is NOT exempt: that silence is plumbing.
+
+    The fold is not touched and gains no clock; the age is computed here, against this run's `now`."""
+    stale_days = int((deps.cfg.get("schedule") or {}).get("stale_lead_days", 3))
+    skip = ("xcorr",) if runlog.xcorr_stress_frozen else ()
+    stale = views.stale_active_leads(deps.registry, now, stale_days, skip_spawners=skip)
+    runlog.stale_leads = stale
+    for s in stale:
+        last = (s["last_tick"] or "")[:10]
+        _emit_fault(
+            store, "lead.stale",
+            f"active lead {s['lead']} ({s['display']}) has not ticked since {last}: {s['age_days']} days, "
+            f"over the {stale_days}-day limit — its sensor is not reaching it",
+            now, faults, lead=s["lead"], key=f"lead.stale:{s['lead']}",
+            extra={"last_tick": s["last_tick"], "age_days": s["age_days"], "stale_lead_days": stale_days,
+                   "spawner": s["spawner"], "shadow": s["shadow"]})
 
 
 _DISPERSION_TRIGGER_TYPES = ("lead.spawned", "dispersion.tick", "dispersion.reverted")
