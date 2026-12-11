@@ -111,6 +111,9 @@ either dated path now resolves to the stable name. See `docs/decisions/2026-07-1
   source-health block (nights completed, killed runs, baskets, pulls, stale leads); shadow spawns/reverts
   ride the heartbeat as a digest; the fault list splits by category before limiting; the weekly gate counts
   **UTC calendar days** (it had fired every 8 days).
+- `2026-12-11-dispersion-observation-every-scanned-basket.md` — source health, part 3 (R8): every scanned
+  basket leaves one compact **`dispersion.observation`** on `_system` per price date — a record, never lead
+  state, never a page; the generous `dispersion.tick` is unchanged.
 - `2026-12-11-stale-active-lead-fault.md` — source health, part 2 (R4): an **active lead that stops ticking**
   raises `lead.stale:{lead}` and pages, shadow leads included — a plumbing fault about the runner, **not** a
   lead state change, so §4b is untouched. xcorr leads are exempt on a stress-frozen run.

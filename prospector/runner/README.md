@@ -75,6 +75,11 @@ produce identical events.
   §4b "shadow never pages" CONTRACT is untouched. **xcorr leads are skipped on a run the stress gate
   froze** (`runlog.xcorr_stress_frozen`): an active pair emits nothing by CONTRACT there. A run where
   xcorr was skipped or faulted is not exempt. See `docs/decisions/2026-12-11-stale-active-lead-fault.md`.
+- **Every scanned basket leaves a record (2026-12-11, source-health R8).** After a basket is scanned,
+  `_record_dispersion_observation` appends one compact `dispersion.observation` to `_system` — quiet or
+  active — guarded on `(series_id, as_of)`, so a same-day re-run or a weekend run (the price date has
+  not moved) writes nothing. A record, not a signal: no lead state, no trigger type, no page. See
+  `docs/decisions/2026-12-11-dispersion-observation-every-scanned-basket.md`.
 - **The heartbeat reports the week (2026-12-11, source-health R5/R6/R10/R11).** `_email_context` loads
   every run-log since the previous heartbeat (`runlog.run_logs_since`, plus this run, whose log is not
   yet written) and `views.source_health` folds them: nights completed against nights expected (a night

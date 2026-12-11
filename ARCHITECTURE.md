@@ -362,6 +362,11 @@ nothing keys on it to drive action, so "context, never a trigger" holds by const
     outcome map in the run-log (`dispersion_baskets`; the pass is `degraded` unless every basket was
     scanned). A sector ETF the SEC map cannot key raises `universe.unresolved:{ticker}` and degrades
     xcorr too. See `docs/decisions/2026-12-11-source-health-price-fault-and-coverage-floor.md`.
+    **Every scanned basket leaves a record (2026-12-11, source-health R8):** one compact
+    `dispersion.observation` per basket per price date on `_system` (q, baseline, z, matrix size,
+    coverage, Schmitt state) — quiet baskets used to leave no trace at all. A record, never lead state:
+    not a trigger type, never a page; the generous `dispersion.tick` is unchanged. See
+    `docs/decisions/2026-12-11-dispersion-observation-every-scanned-basket.md`.
   - **§4d rebalance wired — the LAST M4 sensor into the runner** (`_run_rebalance`): the holdings-diff
     **accretion** sibling of mandate. Reuses the §9e frozen holdings — diffs each resolvable SPDR basket's
     holdings today vs the most-recent prior frozen pull, and on a material change (identified-security
