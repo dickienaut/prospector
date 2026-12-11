@@ -51,6 +51,7 @@ XLK_ROW = [1001, XLK_SERIES, "C000019213", "XLK"]
 XLU_SERIES = "S000006420"
 XLU_ROW = [1002, XLU_SERIES, "C000019220", "XLU"]
 XLK_LEAD = dispersion_lead_id(XLK_SERIES)
+_BOTH_ROWS = [XLK_ROW, XLU_ROW]                 # the mf map for the two-sector harness universe
 
 _XLK_HOLDINGS = (Path(__file__).parent / "fixtures" / "holdings" / "XLK_2026-07-02.csv").read_bytes()
 
@@ -168,12 +169,17 @@ def _deps(layout, registry, edgar_fetch, price_fetch, holdings_fetch, *, cfg, cf
 
 
 def _one_basket_cfg(prices):
-    """The default (multi-sector) universe, but the mf map (below) resolves ONLY XLK to a series id, so
-    XLK is the only dispersion basket AND xcorr has no resolvable pair to spawn (its grid is unwarmed
-    1-row bodies anyway). z_in is bracketed to the planted fracture — asserted a REAL departure (clears
-    the default z_in=2.5), then lowered so the driver enters."""
+    """A TWO-sector universe (XLK, XLU) that the mf map the tests serve (`_BOTH_ROWS`) fully resolves.
+    Both baskets are served the XLK holdings fixture + the planted constituent prices, so each behaves
+    identically; the assertions read the XLK lead. xcorr has exactly one pair, on an unwarmed 1-row
+    grid, so it runs and spawns nothing. The universe is narrowed EXPLICITLY: the old form kept the
+    default 11 sectors and let a one-row map drop ten of them — the silent drop source-health R9 now
+    faults and pages. (Two sectors, not one: xcorr needs at least one pair to build its grid.) z_in is
+    bracketed to the planted fracture — asserted a REAL departure (clears the default z_in=2.5), then
+    lowered so the driver enters."""
     base, base_hash = load_config(CONFIG)
     cfg = copy.deepcopy(base)
+    cfg["universe"]["sectors"] = ["XLK", "XLU"]
     z = _planted_z(prices, cfg)
     assert z >= 2.5, f"the planted constituent panel must genuinely depart (real z_in floor), got z={z}"
     cfg["dispersion"]["z_in"] = z * 0.9
@@ -189,7 +195,7 @@ def test_dispersion_fires_live_on_real_holdings_membership_shadow_spawn(layout, 
     bodies = {t: _tiingo_body(s) for t, s in prices.items()}
     notifier = NullNotifier()
 
-    runlog = run_tick(_deps(layout, registry, _edgar_fetch([XLK_ROW]),
+    runlog = run_tick(_deps(layout, registry, _edgar_fetch(_BOTH_ROWS),
                             _price_fetch(bodies), lambda u, h: _XLK_HOLDINGS,
                             cfg=cfg, cfg_hash=cfg_hash, notifier=notifier))
 
@@ -257,10 +263,11 @@ def test_dispersion_shadow_never_pages_but_xcorr_does(layout, registry):
 def test_dispersion_calm_basket_spawns_nothing(layout, registry):
     prices = _constituent_prices(fractured=False)     # single common block -> Q ~ 0, no departure
     base, base_hash = load_config(CONFIG)
-    cfg = copy.deepcopy(base)                          # default universe; mf resolves only XLK as a basket
+    cfg = copy.deepcopy(base)
+    cfg["universe"]["sectors"] = ["XLK", "XLU"]        # a universe the map fully resolves (R9)
     bodies = {t: _tiingo_body(s) for t, s in prices.items()}
 
-    runlog = run_tick(_deps(layout, registry, _edgar_fetch([XLK_ROW]), _price_fetch(bodies),
+    runlog = run_tick(_deps(layout, registry, _edgar_fetch(_BOTH_ROWS), _price_fetch(bodies),
                             lambda u, h: _XLK_HOLDINGS, cfg=cfg, cfg_hash=base_hash))
 
     assert runlog.sensors["dispersion"] == "ran"      # it RAN (drove the sensor) but ...
@@ -273,7 +280,7 @@ def test_dispersion_calm_basket_spawns_nothing(layout, registry):
 def test_dispersion_active_shadow_ticks_not_respawn(layout, registry):
     prices = _constituent_prices(fractured=True)
     cfg, cfg_hash, _ = _one_basket_cfg(prices)
-    deps_args = (_edgar_fetch([XLK_ROW]), _price_fetch({t: _tiingo_body(s) for t, s in prices.items()}),
+    deps_args = (_edgar_fetch(_BOTH_ROWS), _price_fetch({t: _tiingo_body(s) for t, s in prices.items()}),
                  lambda u, h: _XLK_HOLDINGS)
 
     run_tick(_deps(layout, registry, *deps_args, cfg=cfg, cfg_hash=cfg_hash))
@@ -299,7 +306,7 @@ def test_dispersion_reverted_lead_can_re_enter(layout, registry):
 
     prices = _constituent_prices(fractured=True)
     cfg, cfg_hash, _ = _one_basket_cfg(prices)
-    run_tick(_deps(layout, registry, _edgar_fetch([XLK_ROW]),
+    run_tick(_deps(layout, registry, _edgar_fetch(_BOTH_ROWS),
                    _price_fetch({t: _tiingo_body(s) for t, s in prices.items()}),
                    lambda u, h: _XLK_HOLDINGS, cfg=cfg, cfg_hash=cfg_hash))
 
@@ -336,8 +343,11 @@ def test_dispersion_per_basket_soft_fault_boundary(layout, registry):
     xlu_lead = dispersion_lead_id(XLU_SERIES)
     faults = [json.loads(f["payload"]) for f in registry.events_for_lead(SYSTEM_LEAD, "fault")]
     assert any(f["subsystem"] == "sensor.dispersion" and f.get("lead") == xlu_lead for f in faults)
-    # ... but the run continued (the boundary held): the sensor 'ran' and identity retries ran.
-    assert runlog.sensors["dispersion"] == "ran"
+    # ... but the run continued (the boundary held): XLK was scanned and identity retries ran. The pass
+    # is 'degraded', not 'ran' (source-health R3): 'ran' is a claim about EVERY basket, and XLU's is
+    # recorded as the `fault` it was — one healthy basket no longer vouches for a dark one.
+    assert runlog.dispersion_baskets == {"XLK": "scanned", "XLU": "fault"}
+    assert runlog.sensors["dispersion"] == "degraded"
     assert runlog.sensors["identity_retries"] == "ran"
 
 
@@ -356,8 +366,10 @@ def test_constituent_panel_rekeys_ticker_to_identifier(layout):
         price_ingest = ingest
 
     pairs = list(XLK_CUSIPS.items())               # (ticker, cusip) pairs, membership order (§9e Option 2)
-    panel = _build_constituent_panel(_Deps(), pairs, "tiingo", "2022-01-01", NOW[:10])
+    panel, tally = _build_constituent_panel(_Deps(), pairs, "tiingo", "2022-01-01", NOW[:10])
 
+    # Source-health R1: the pull tally rides alongside the panel — every pull attempted and landed.
+    assert tally == {"attempted": 8, "succeeded": 8, "empty": 0, "failed": {}, "first_failure_at": {}}
     assert list(panel.columns) == list(XLK_CUSIPS.values())          # columns are CUSIPs, not tickers
     assert set(panel.attrs["sources"]) == set(XLK_CUSIPS.values())   # the source map re-keyed too
     assert all(v == "tiingo" for v in panel.attrs["sources"].values())
