@@ -330,6 +330,17 @@ def priced_coverage(priceable: list[dict], priced_identifiers: set, total_weight
     return priced / total_weight
 
 
+def priceable_coverage(priceable: list[dict], priced_identifiers: set) -> float:
+    """The coverage FLOOR's ratio (source-health R2): the weight that actually priced over the weight of
+    the PRICEABLE members — the intended price universe. Foreign and cash exclusions are a known, stable
+    gap and are not counted against the price source (that is `priced_coverage`'s whole-basket ratio).
+    One function for the live pass and the gap replay, so both refuse a basket at the same line."""
+    total = sum(float(m["weight"]) for m in priceable)
+    if total <= 0.0:
+        return 0.0
+    return sum(float(m["weight"]) for m in priceable if m["identifier"] in priced_identifiers) / total
+
+
 @dataclass(frozen=True)
 class _Source:
     ext: str

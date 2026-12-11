@@ -62,6 +62,12 @@ def _cell(v) -> str:
     return _fmt(v).replace("|", "\\|").replace("\n", " ")
 
 
+def tick_date(ts: str | None) -> str | None:
+    """The DATE part of a last-tick ts for the lead tables (source-health R4), None if the lead has none
+    — the tables show a day, since age in days is what the column is for."""
+    return ts[:10] if ts else None
+
+
 def _md_table(headers: list[str], rows: list[list]) -> str:
     """A list-of-rows as a GitHub-flavored markdown table (house style, cf. backtest/report.render_markdown).
     An empty body renders an explicit '(none)' so a section is never a silently-blank block."""
@@ -202,16 +208,21 @@ def board_snapshot_markdown(registry, states: Iterable[dict], runs, machine, cfg
 
     # 1. Active leads (live, non-shadow) — the ranked firings.
     ranked = views.rank_active_leads(states)
+    last_ticks = views.last_tick_by_lead(registry)  # source-health R4: age visible beside every z
     parts += ["## Active leads (live)",
-              _md_table(["lead", "display", "spawner", "latest_z", "spawned_at", "verdict", "events"],
+              _md_table(["lead", "display", "spawner", "latest_z", "last_tick", "spawned_at", "verdict",
+                         "events"],
                         [[s["lead"], s.get("display"), s.get("spawner"), s.get("latest_z"),
+                          tick_date(last_ticks.get(s["lead"])),
                           s.get("spawned_at"), s.get("verdict"), s.get("event_count")] for s in ranked]),
               ""]
 
     # 2. Dispersion shadow / burn-in.
     parts += ["## Dispersion shadow (burn-in)",
-              _md_table(["lead", "display", "z", "elapsed_days", "target_days", "burn_in_complete"],
-                        [[s["lead"], s.get("display"), s.get("latest_z"), s["shadow_days_elapsed"],
+              _md_table(["lead", "display", "z", "last_tick", "elapsed_days", "target_days",
+                         "burn_in_complete"],
+                        [[s["lead"], s.get("display"), s.get("latest_z"),
+                          tick_date(last_ticks.get(s["lead"])), s["shadow_days_elapsed"],
                           s["shadow_days_target"], s["burn_in_complete"]] for s in shadow]),
               ""]
 

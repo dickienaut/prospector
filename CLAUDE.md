@@ -87,6 +87,10 @@ The append-only discipline, in three forms — nothing (data, docs, or history) 
 - Nothing under `events/` is ever edited or deleted. Corrections are new events.
 - A changed mind is a new `verdict` event that supersedes via `superseded_by`, never an edit.
 - Backtests write **only** under `backtest/` (separate store root + registry per run).
+- Replays write **only** under `replay/` (separate store root per replay, structural guard
+  `StoreLayout(kind='replay')`); a replay appends **no** event and reads the live record read-only. Promoting a
+  replayed result into `events/` is a human ruling, never a default —
+  `docs/decisions/2026-12-11-gap-replay-derived-record.md`.
 
 ### Canonical documents — amended, never regenerated
 The doc-process form of Append-only: never let the present silently rewrite the past. **Canonical
@@ -161,7 +165,9 @@ search-result blocks and fetched page text only.
 ## No run-now surfaces
 No commands, buttons, or endpoints that trigger recompute or capture on demand. Record on cadence;
 push on state change. No dashboard autorefresh. (`pros store reindex` rebuilds the index from the
-fossil record — it computes nothing new, so it is repair, not run-now.)
+fossil record — it computes nothing new, so it is repair, not run-now. `pros replay dispersion` recomputes a
+**closed past window** from frozen inputs into `replay/` — it refuses a window that is not in the past and
+never recomputes the live record, so it is in the class of `pros backtest`, not run-now.)
 
 ## Fund identity
 Every fund keys on its SEC series ID (S######). A bare ticker is rejected at the write path.
@@ -290,3 +296,7 @@ enforcement tiers stated, and the missing operative rules (the seats, verificati
 deploy-by-tag) folded in. Clause-by-clause diff proof + the §4 protected-list table:
 `docs/decisions/2026-07-23-claude-md-consolidation-rev.md`. C-1 (the version-free spec pointer) landed earlier in
 `docs/decisions/2026-07-23-claude-md-minimal-drift-kill.md`.*
+
+*Amendment, 2026-12-11 — two clauses added by surgical diff, all other text verbatim: the `replay/` line under
+`### Append-only (the fossil store)` and the `pros replay dispersion` sentence in `## No run-now surfaces`
+(source-health R7). Record: `docs/decisions/2026-12-11-gap-replay-derived-record.md`.*

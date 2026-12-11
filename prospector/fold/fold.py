@@ -26,6 +26,7 @@ V1_TYPES = frozenset({
     "lead.spawned",
     "xcorr.departure", "xcorr.tick", "xcorr.reverted",
     "dispersion.tick", "dispersion.reverted",
+    "dispersion.observation",  # source-health R8: a per-basket reading on `_system` — a record, never lead state
     "launch.unverified", "launch", "rebalance", "mandate.changed",
     "capture.stored", "verdict",
     "registry.updated", "identity.resolved", "resolution.failed",

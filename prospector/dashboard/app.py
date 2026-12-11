@@ -112,10 +112,14 @@ def main() -> None:
         st.header("Active leads")
         st.caption("Live (non-shadow) leads, ranked recency × |z| — the wired xcorr (§4a) firings.")
         ranked = views.rank_active_leads(states)
+        # Source-health R4: the DATE of each lead's newest tick-class event, beside its z — an active
+        # lead whose sensor stopped reaching it must read as old here, not as healthy.
+        last_ticks = views.last_tick_by_lead(registry)
         if ranked:
             active_rows = [
                 {"lead": s["lead"], "display": s.get("display"), "spawner": s.get("spawner"),
-                 "latest_z": s.get("latest_z"), "spawned_at": s.get("spawned_at"),
+                 "latest_z": s.get("latest_z"), "last_tick": export.tick_date(last_ticks.get(s["lead"])),
+                 "spawned_at": s.get("spawned_at"),
                  "verdict": s.get("verdict"), "events": s.get("event_count")} for s in ranked]
             st.dataframe(_rows_to_table(active_rows), width="stretch", hide_index=True)
             # §8b: a self-describing CSV for the spreadsheet workflow (sorting a single panel). The
@@ -152,6 +156,7 @@ def main() -> None:
             if shadow:
                 st.dataframe(_rows_to_table([
                     {"lead": s["lead"], "display": s.get("display"), "z": s.get("latest_z"),
+                     "last_tick": export.tick_date(last_ticks.get(s["lead"])),
                      "elapsed_days": s["shadow_days_elapsed"], "target_days": s["shadow_days_target"],
                      "burn_in_complete": s["burn_in_complete"]} for s in shadow]),
                     width="stretch", hide_index=True)

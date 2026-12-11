@@ -48,7 +48,13 @@ def test_command_tree_is_exactly_the_contract_surface():
     # `backup` and `store verify-restore` are READS of the store (durability mirror + restore proof) —
     # they compute nothing new and write only to external targets / a throwaway scratch, so they are in
     # the same allowed class as `store reindex`, NOT run-now surfaces (CLAUDE.md no-run-now CONTRACT).
-    assert set(cli.commands) == {"store", "lead", "verdict", "identity", "backtest", "run", "backup"}
+    # `replay` (source-health R7) recomputes a CLOSED past window from frozen inputs and writes only
+    # under replay/ — the same allowed class as backtest: it never recomputes the live record, appends
+    # no event, and refuses a window that is not in the past
+    # (docs/decisions/2026-12-11-gap-replay-derived-record.md).
+    assert set(cli.commands) == {"store", "lead", "verdict", "identity", "backtest", "run", "backup",
+                                 "replay"}
+    assert set(cli.commands["replay"].commands) == {"dispersion"}
     # `store lock-path` (a pure read — prints the run.lock path) and `store lock-run` (acquire the
     # single-writer lock, run a command under it — the M7-04 deploy coordinator) are store MAINTENANCE, not
     # run-now surfaces: neither recomputes the live record (the no-run-now CONTRACT holds, like reindex).
@@ -69,7 +75,8 @@ def test_lead_list_shows_spawned_lead(runner, spawned, store_root):
     lines = [l for l in result.output.splitlines() if l]
     assert len(lines) == 1  # _system is infra, never a lead
     fields = lines[0].split("\t")
-    assert fields == ["ld_cli", "XLK×XLU", "active", "-", "none", "3.1", "2"]
+    # trailing column (source-health R4): the DATE of the newest tick-class event, so age shows here
+    assert fields == ["ld_cli", "XLK×XLU", "active", "-", "none", "3.1", "2", "2026-07-02"]
 
 
 def test_lead_list_missing_store_neither_crashes_nor_creates(runner, tmp_path):

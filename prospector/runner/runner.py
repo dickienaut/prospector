@@ -43,7 +43,8 @@ from prospector.ingest.edgar import (SOI_AMBIGUOUS, SOI_ERROR, SubmissionsIncomp
                                      SubmissionsShapeError, classify_soi_target, latest_prospectus,
                                      prospectus_history)
 from prospector.ingest import capture
-from prospector.ingest.holdings import (MembershipSnapshot, priceable_members, priced_coverage,
+from prospector.ingest.holdings import (MembershipSnapshot, priceable_coverage, priceable_members,
+                                        priced_coverage,
                                          weight_covering_members)
 from prospector.ingest.prices import (CALENDAR_PER_TRADING_DAY, PriceIngestError, build_panel,
                                        guard_live_source, required_pull_start)
@@ -52,7 +53,8 @@ from prospector.ingest.soi import SoiIngest
 from prospector.runner import email_render
 from prospector.runner.fault_taxonomy import page_worthy_faults  # PAGE-WORTHY-MIRROR: the ONE §10 predicate
 from prospector.runner.deps import RunnerDeps
-from prospector.runner.runlog import RunLog, recent_runs, write_run_log
+from prospector.runner.runlog import (RunLog, event_dates_since, recent_runs, run_logs_since,
+                                      write_run_log)
 from prospector.sensors import dispersion as dispersion_sensor
 from prospector.sensors import launch as launch_sensor
 from prospector.sensors import mandate as mandate_sensor
@@ -269,8 +271,22 @@ def _email_context(deps, store, now: str, date: str, runlog: RunLog, changed_lea
         machine = ResolutionMachine(deps.registry, store, None, None)
     except Exception:
         machine = None  # the queue degrades to empty; a missing resolution_queue never blanks the email
+    # Source-health R5: the run-logs since the previous heartbeat, with THIS run appended (its own log is
+    # not written until after the email), and the dates that carry events. Best-effort — a failure to read
+    # the window drops the block from the email, never the email.
+    try:
+        since = views.last_heartbeat_sent(deps.registry)
+        window = run_logs_since(deps.layout, deps.registry, since)
+        window.append({**runlog.to_dict(), "ts": now, "date": date, "run_id": deps.run_id,
+                       "faults": list(faults)})
+        source_health = views.source_health(window, event_dates_since(deps.registry, since), since, now,
+                                            page_worthy_faults)
+    except Exception as e:
+        source_health = None
+        _emit_fault(store, "notify.source_health", e, now, faults)
     return email_render.build_context(deps.registry, states, runs, machine, deps.cfg, now,
-                                      faults=faults, changed_leads=changed_leads, trigger="run")
+                                      faults=faults, changed_leads=changed_leads, trigger="run",
+                                      source_health=source_health)
 
 
 def heartbeat_is_due(registry, now: str, cfg: dict) -> bool:
@@ -284,10 +300,17 @@ def heartbeat_is_due(registry, now: str, cfg: dict) -> bool:
     if not rows:
         return True
     cadence = int((cfg.get("schedule") or {}).get("heartbeat_cadence_days", 7))
-    try:
-        return (parse_ts(now) - parse_ts(rows[-1]["ts"])).days >= cadence
-    except Exception:
+    # Source-health R11 — UTC CALENDAR days, not elapsed 24h periods. `timedelta.days >= 7` asked "have
+    # 7 x 24h passed since the last SEND", and the seventh night's run starts a second or so before the
+    # previous send's timestamp (23:30:05 against 23:30:06), so it read 6 and waited another night: every
+    # interval from 2026-11-07 was 8 days, against the dead-man's own rule that silence beyond 7 days
+    # means broken. Counting calendar dates makes "weekly" mean every seventh night whatever the second.
+    # KNOWN EDGE, pinned by a test and not fixed: a send delayed past midnight UTC is dated the NEXT
+    # day, so the following heartbeat is anchored one night later.
+    age = views._calendar_days_between(rows[-1]["ts"], now)
+    if age is None:
         return True  # an unparseable last-sent must not silence the dead-man
+    return age >= cadence
 
 
 def record_heartbeat_sent(store, ts: str, *, trigger: str = "cadence") -> None:
@@ -566,6 +589,15 @@ def _run_sensors(deps: RunnerDeps, store, now: str, date: str, faults: list, run
         runlog.sensors["rebalance"] = "fault"
         _emit_fault(store, "sensor.rebalance", e, now, faults)
 
+    # Source-health R4 — STALE ACTIVE LEADS, after every sensor pass has had its chance to tick. An
+    # active lead its sensor stopped reaching is a plumbing fault about the RUNNER, not a lead state
+    # change, so it is `operational` and pages even for a shadow lead (§4b is untouched: no lead event is
+    # written, the fold does not move). In its own boundary — a failure of the check is itself a fault.
+    try:
+        _check_stale_leads(deps, store, now, faults, runlog)
+    except Exception as e:
+        _emit_fault(store, "lead.stale.check", e, now, faults)
+
     # 4. IDENTITY RETRIES (§9-run-order-4). Drain the retry-then-manual queue; nothing evaporates.
     try:
         machine.run_retries()
@@ -747,11 +779,48 @@ def _run_xcorr(deps: RunnerDeps, store, now: str, faults: list, runlog: RunLog, 
         return
     ticker_to_series_id, unresolved = _universe_resolution(deps.cfg, current_mf)
     last_event_types = _xcorr_last_event_types(deps)
-    xcorr_sensor.scan(panel, ticker_to_series_id, deps.cfg, now, last_event_types, store.append)
+    summary = xcorr_sensor.scan(panel, ticker_to_series_id, deps.cfg, now, last_event_types, store.append)
+    # Source-health R4: on a stress-frozen pass an active pair emits nothing by CONTRACT (§4a), so the
+    # stale-lead check must not read that silence as a dead sensor. Carried on the run-log for the check.
+    runlog.xcorr_stress_frozen = bool((summary or {}).get("stress_frozen"))
     # Source-health R9: the scan `continue`s past any pair with an unresolved sector, so 'ran' would
     # overstate it — the pass ran on a REDUCED grid. 'degraded' says so (the fault that names the ticker
     # was already raised by `_check_universe_resolution`).
     runlog.sensors["xcorr"] = "degraded" if unresolved else "ran"
+
+
+def _check_stale_leads(deps: RunnerDeps, store, now: str, faults: list, runlog: RunLog) -> None:
+    """Source-health R4 — fault every ACTIVE lead whose newest tick-class event (`xcorr.tick`,
+    `xcorr.departure`, `dispersion.tick`) is more than `schedule.stale_lead_days` (DEFAULT 3) UTC calendar
+    days old. Both sensors tick an active lead on EVERY run, weekends included (the tick's `ts` is the
+    run's `now`, not the price date), so a lead that stops ticking is a sensor that stopped reaching it:
+    a refused price source, a basket under the coverage floor, a universe ticker that no longer resolves.
+    The 2026-11 blackout left two dispersion leads `active` on a z from 2026-11-14 for four weeks and
+    nothing said so.
+
+    One `operational` fault per stale lead, key `lead.stale:{lead}` (stable — the age lives only in the
+    message), `lead=` set. It pages once and then rides the heartbeat while the lead stays stale.
+
+    THE EXEMPTION: a stress-frozen xcorr pass emits nothing for an already-active pair by CONTRACT
+    (§4a), so on such a run xcorr leads are skipped — otherwise three stressed days would page every
+    live xcorr lead during a market crisis with nothing broken. The first unfrozen run ticks them again
+    BEFORE this check runs, so the thaw raises nothing either. A run where xcorr was skipped or faulted
+    is NOT exempt: that silence is plumbing.
+
+    The fold is not touched and gains no clock; the age is computed here, against this run's `now`."""
+    stale_days = int((deps.cfg.get("schedule") or {}).get("stale_lead_days", 3))
+    skip = ("xcorr",) if runlog.xcorr_stress_frozen else ()
+    stale = views.stale_active_leads(deps.registry, now, stale_days, skip_spawners=skip)
+    runlog.stale_leads = stale
+    for s in stale:
+        last = (s["last_tick"] or "")[:10]
+        _emit_fault(
+            store, "lead.stale",
+            f"active lead {s['lead']} ({s['display']}) has not ticked since {last}: {s['age_days']} days, "
+            f"over the {stale_days}-day limit — its sensor is not reaching it",
+            now, faults, lead=s["lead"], key=f"lead.stale:{s['lead']}",
+            extra={"last_tick": s["last_tick"], "age_days": s["age_days"], "stale_lead_days": stale_days,
+                   "spawner": s["spawner"], "shadow": s["shadow"]})
 
 
 _DISPERSION_TRIGGER_TYPES = ("lead.spawned", "dispersion.tick", "dispersion.reverted")
@@ -1019,6 +1088,7 @@ def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: Run
     start = _dispersion_pull_start(date_, deps.cfg)
     last_event_types = _dispersion_last_event_types(deps)
     baskets = runlog.dispersion_baskets              # R3: ticker -> outcome (R9 may have seeded `unresolved`)
+    observed = _dispersion_observation_keys(deps)    # R8: the (series_id, as_of) readings already on record
     run_tally = _new_pull_tally()                    # R1: aggregated across baskets, faulted after the loop
     for ticker, series_id in ticker_to_series_id.items():
         lead_id = dispersion_lead_id(series_id)
@@ -1059,9 +1129,7 @@ def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: Run
             # on the survivors, so it can cross z_in on a universe nobody chose (XLC ran on four names
             # for 26 nights). Not scanned: no tick, no spawn, no revert.
             priced_ids = set(panel.columns)
-            priceable_weight = sum(float(m["weight"]) for m in priceable)
-            priced_weight = sum(float(m["weight"]) for m in priceable if m["identifier"] in priced_ids)
-            achieved = priced_weight / priceable_weight if priceable_weight > 0.0 else 0.0
+            achieved = priceable_coverage(priceable, priced_ids)
             if achieved < floor:
                 baskets[ticker] = "below_coverage"
                 n_priced = sum(1 for m in priceable if m["identifier"] in priced_ids)
@@ -1082,6 +1150,12 @@ def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: Run
             # R3: `scan` returns quietly when no z is valid (unwarmed history / a degenerate matrix).
             # That is not a scan — record it as what it is.
             baskets[ticker] = "scanned" if result.get("z") is not None else "no_valid_z"
+            if result.get("z") is not None:
+                # R8: one compact reading per scanned basket, quiet or active. After the outcome is
+                # recorded, and in its own boundary: a failed observation write must not turn a basket
+                # that WAS scanned into a `fault`.
+                _record_dispersion_observation(store, now, faults, series_id, ticker, result,
+                                               coverage_actual, observed)
         except Exception as e:  # one basket's failure (holdings feed / parse) never blinds the others (§9g)
             # §10: same discipline as the sector-panel pull — a persisting per-basket HTTP failure keys on
             # (ticker, status), not the URL-bearing message, so it pages once then rides the heartbeat.
@@ -1097,6 +1171,48 @@ def _run_dispersion(deps: RunnerDeps, store, now: str, faults: list, runlog: Run
     # R3: 'ran' is a claim about EVERY configured basket (unresolved ones included), not about any one.
     healthy = all(v in ("scanned", "no_valid_z") for v in baskets.values())
     runlog.sensors["dispersion"] = "ran" if healthy else "degraded"
+
+
+def _dispersion_observation_keys(deps: RunnerDeps) -> set:
+    """R8's own idempotency guard: the `(series_id, as_of)` pairs that already carry a
+    `dispersion.observation`. Read from the record, never a side cache (§9f). The tick path has no guard
+    to reuse — event ids are `uuid4`, and a same-day re-run double-writes ticks today — so this one is
+    R8's alone and deliberately narrow."""
+    keys = set()
+    for r in deps.registry.events_for_lead(SYSTEM_LEAD, "dispersion.observation"):
+        try:
+            p = json.loads(r["payload"])
+        except (ValueError, TypeError):
+            continue
+        keys.add((p.get("series_id"), p.get("as_of")))
+    return keys
+
+
+def _record_dispersion_observation(store, now: str, faults: list, series_id: str, ticker: str,
+                                   result: dict, coverage_actual: float, observed: set) -> None:
+    """Source-health R8 — append ONE compact `dispersion.observation` for a scanned basket, on `_system`
+    so it can never be read as lead state (the fold never sees it; it is no trigger type; it moves no
+    lead and produces no page-worthy delta). Today a basket that is not an active lead leaves no
+    dispersion record at all, so nine of eleven baskets have no daily history.
+
+    Keyed `(series_id, as_of)` — the PRICE date, not the run date. A same-day re-run writes nothing, and
+    neither does a weekend or holiday run: `as_of` has not moved, so there is no new reading to record.
+    A basket the coverage floor refused, or one with no valid z, never reaches here: R3's per-basket
+    run-log entry is the record of why. A failed write is a soft fault and never changes the basket's
+    outcome."""
+    key = (series_id, result.get("as_of"))
+    if key in observed:
+        return
+    try:
+        payload = dispersion_sensor.dispersion_observation_payload(
+            series_id, ticker, result["as_of"], result["z"], result["q"], result.get("q_baseline") or {},
+            result.get("n_matrix") or 0, coverage_actual, result.get("state"))
+        store.append({"ts": now, "lead": SYSTEM_LEAD, "type": "dispersion.observation",
+                      "payload": payload, "schema": 1})
+        observed.add(key)
+    except Exception as e:
+        _emit_fault(store, "dispersion.observation", f"{ticker}: {e}", now, faults,
+                    key=f"dispersion.observation:{ticker}")
 
 
 def _lead_context(deps: RunnerDeps, fund_registry: FundRegistry) -> tuple[dict, list]:
