@@ -530,18 +530,21 @@ def replay_dispersion(from_date, to_date, no_pull, store_path):
     if not live.registry_path().is_file():
         raise click.ClickException(f"no registry at {live.registry_path()} — is --store right?")
     # The live record is READ, never written: a read-only connection, opened and PROBED before a single
-    # price is pulled, so a registry that cannot be read costs no pulls. (SQLite opens a WAL database
-    # read-only only while its -shm sidecar exists; without it the open fails with a bare "unable to
-    # open database file", which is turned into a sentence here.)
+    # price is pulled, so a registry that cannot be read costs no pulls and is reported as a sentence,
+    # never a traceback — and never worked around with a writable connection. (One known cause, seen on
+    # macOS's SQLite build: a WAL database whose -shm sidecar is absent — a registry restored from a
+    # `.backup` copy has none — fails a read-only open with a bare "unable to open database file".
+    # Other builds open it anyway; the probe covers both.)
     import sqlite3
     try:
         registry = Registry(live.registry_path(), readonly=True)
         registry.conn.execute("SELECT 1 FROM events LIMIT 1").fetchone()
-    except sqlite3.OperationalError as e:
+    except sqlite3.Error as e:
         raise click.ClickException(
-            f"cannot read the live registry read-only ({e}). SQLite opens a WAL database read-only only "
-            f"while its -shm sidecar exists beside {live.registry_path().name}; it does after any run or "
-            "dashboard view. Nothing was pulled or written.")
+            f"cannot read the live registry read-only ({e}). If it says 'unable to open database file': "
+            f"this SQLite build opens a WAL database read-only only while its -shm sidecar exists beside "
+            f"{live.registry_path().name} (it does after any run or dashboard view). "
+            "Nothing was pulled or written.")
     try:
         _replay_dispersion(live, replay, registry, cfg, cfg_hash, from_date, to_date, no_pull)
     finally:

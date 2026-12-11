@@ -86,9 +86,12 @@ a changelog note pointing here.
    replay's prices cannot be re-fetched as they were, so it is mirrored like `captures/`. It is not in
    the append-only set: a replay may be deleted and re-run. `backtest/` stays out, as before: it is
    regenerable from prices already frozen under `ingest/`.
-9. **The registry is opened and probed before any pull.** SQLite opens a WAL database read-only only
-   while its `-shm` sidecar exists. Without it the command stops with a sentence and has spent no
-   pulls. It never falls back to a writable connection on the live record.
+9. **The registry is opened and probed before any pull.** A registry the read-only connection cannot
+   read stops the command with a sentence, having spent no pulls. It never falls back to a writable
+   connection on the live record. One cause was met while building: on macOS's SQLite build, a WAL
+   database with no `-shm` sidecar (a registry restored from a `.backup` copy has none) refuses a
+   read-only open. The production registry has its sidecar. CI's Linux build opens such a file
+   anyway, so the test uses a file every build rejects.
 
 ## Fidelity limits (stated in the summary and the command's help)
 

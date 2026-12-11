@@ -532,16 +532,19 @@ def test_pros_replay_dispersion_refuses_an_open_or_reversed_window(layout, regis
 
 
 def test_pros_replay_dispersion_says_why_when_the_registry_cannot_be_read(layout, registry, store_root):
-    # A WAL database with no sidecars (a registry restored from a `.backup` copy has none) cannot be
-    # opened read-only. That must be a sentence and a non-zero exit BEFORE any pull — never a traceback,
-    # and never a fallback to a writable connection on the live record.
+    # A registry the read-only connection cannot read must be a sentence and a non-zero exit BEFORE any
+    # pull — never a traceback, and never a fallback to a writable connection on the live record. (The
+    # case met in practice is macOS's SQLite refusing a WAL database with no -shm sidecar; whether that
+    # open fails depends on the SQLite build, so the unreadable file here is one every build rejects.)
     registry.close()
     for sidecar in ("registry.sqlite-shm", "registry.sqlite-wal"):
         (store_root / sidecar).unlink(missing_ok=True)
+    (store_root / "registry.sqlite").write_bytes(b"not a sqlite database " * 64)
 
     result = CliRunner().invoke(cli, ["replay", "dispersion", "--from", N1, "--to", N2,
                                       "--store", str(store_root)])
 
     assert result.exit_code == 1 and "cannot read the live registry read-only" in result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
-    assert not (store_root / "replay").exists() and not (store_root / "registry.sqlite-shm").exists()
+    assert not (store_root / "replay").exists()                    # nothing pulled, nothing written
+    assert (store_root / "registry.sqlite").read_bytes() == b"not a sqlite database " * 64
