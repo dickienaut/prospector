@@ -22,6 +22,7 @@ from pathlib import Path
 import click
 
 from prospector.config import load_config
+from prospector.dashboard import views
 from prospector.fold.fold import VERDICT_VOCAB, fold, verdict_head_id
 from prospector.identity.resolution import ResolutionMachine, VerificationError
 from prospector.ingest.edgar import EdgarClient
@@ -346,21 +347,27 @@ def lead_group():
 @lead_group.command("list")
 @_store_option
 def lead_list(store_path):
-    """One line per lead: lead, display, status, shadow, verdict, latest_z, event_count."""
+    """One line per lead: lead, display, status, shadow, verdict, latest_z, event_count, last_tick.
+
+    last_tick is the DATE of the lead's newest tick-class event (source-health R4) — so an `active` lead
+    carrying a four-week-old z reads as four weeks old at the surface, not as healthy. `-` if none."""
     layout = _layout(store_path)
     if not layout.registry_path().is_file():
         return  # an empty or absent store simply has nothing to list
     registry = Registry(layout.registry_path())
     try:
         leads = [l for l in registry.all_leads() if l != SYSTEM_LEAD]
-        states = [fold(registry.events_for_lead(l)) for l in leads]
+        rows_by_lead = {l: registry.events_for_lead(l) for l in leads}
     finally:
         registry.close()
-    for s in states:
+    for l in leads:
+        s = fold(rows_by_lead[l])
+        last_tick = views.last_tick_ts(rows_by_lead[l])
         click.echo("\t".join((
             _cell(s["lead"]), _cell(s["display"]), _cell(s["status"]),
             "shadow" if s["shadow"] else "-", _cell(s["verdict"]),
-            _cell(s["latest_z"]), str(s["event_count"]))))
+            _cell(s["latest_z"]), str(s["event_count"]),
+            last_tick[:10] if last_tick else "-")))
 
 
 @lead_group.command("show")
