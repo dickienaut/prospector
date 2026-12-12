@@ -52,7 +52,8 @@ from prospector.ingest.soi import SoiIngest
 from prospector.runner import email_render
 from prospector.runner.fault_taxonomy import page_worthy_faults  # PAGE-WORTHY-MIRROR: the ONE §10 predicate
 from prospector.runner.deps import RunnerDeps
-from prospector.runner.runlog import RunLog, recent_runs, write_run_log
+from prospector.runner.runlog import (RunLog, event_dates_since, recent_runs, run_logs_since,
+                                      write_run_log)
 from prospector.sensors import dispersion as dispersion_sensor
 from prospector.sensors import launch as launch_sensor
 from prospector.sensors import mandate as mandate_sensor
@@ -269,8 +270,22 @@ def _email_context(deps, store, now: str, date: str, runlog: RunLog, changed_lea
         machine = ResolutionMachine(deps.registry, store, None, None)
     except Exception:
         machine = None  # the queue degrades to empty; a missing resolution_queue never blanks the email
+    # Source-health R5: the run-logs since the previous heartbeat, with THIS run appended (its own log is
+    # not written until after the email), and the dates that carry events. Best-effort — a failure to read
+    # the window drops the block from the email, never the email.
+    try:
+        since = views.last_heartbeat_sent(deps.registry)
+        window = run_logs_since(deps.layout, deps.registry, since)
+        window.append({**runlog.to_dict(), "ts": now, "date": date, "run_id": deps.run_id,
+                       "faults": list(faults)})
+        source_health = views.source_health(window, event_dates_since(deps.registry, since), since, now,
+                                            page_worthy_faults)
+    except Exception as e:
+        source_health = None
+        _emit_fault(store, "notify.source_health", e, now, faults)
     return email_render.build_context(deps.registry, states, runs, machine, deps.cfg, now,
-                                      faults=faults, changed_leads=changed_leads, trigger="run")
+                                      faults=faults, changed_leads=changed_leads, trigger="run",
+                                      source_health=source_health)
 
 
 def heartbeat_is_due(registry, now: str, cfg: dict) -> bool:
@@ -284,10 +299,17 @@ def heartbeat_is_due(registry, now: str, cfg: dict) -> bool:
     if not rows:
         return True
     cadence = int((cfg.get("schedule") or {}).get("heartbeat_cadence_days", 7))
-    try:
-        return (parse_ts(now) - parse_ts(rows[-1]["ts"])).days >= cadence
-    except Exception:
+    # Source-health R11 — UTC CALENDAR days, not elapsed 24h periods. `timedelta.days >= 7` asked "have
+    # 7 x 24h passed since the last SEND", and the seventh night's run starts a second or so before the
+    # previous send's timestamp (23:30:05 against 23:30:06), so it read 6 and waited another night: every
+    # interval from 2026-11-07 was 8 days, against the dead-man's own rule that silence beyond 7 days
+    # means broken. Counting calendar dates makes "weekly" mean every seventh night whatever the second.
+    # KNOWN EDGE, pinned by a test and not fixed: a send delayed past midnight UTC is dated the NEXT
+    # day, so the following heartbeat is anchored one night later.
+    age = views._calendar_days_between(rows[-1]["ts"], now)
+    if age is None:
         return True  # an unparseable last-sent must not silence the dead-man
+    return age >= cadence
 
 
 def record_heartbeat_sent(store, ts: str, *, trigger: str = "cadence") -> None:

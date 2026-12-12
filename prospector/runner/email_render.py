@@ -39,12 +39,16 @@ def _age(days: int | None) -> str:
 # --- the context (the folds the renderers template — gathered once, in the runner) ----------------
 
 def build_context(registry, states: Iterable[dict], runs, machine, cfg: dict, now: str, *,
-                  faults: list, changed_leads: dict, trigger: str) -> dict:
+                  faults: list, changed_leads: dict, trigger: str,
+                  source_health: dict | None = None) -> dict:
     """Gather every fold the §8a email templates need, ONCE, into a plain dict. Pure over the stored
     record (calls only `views.*` — no fetch, no recompute, no write). `states` is `views.fold_all_leads`,
     `runs` is `recent_runs` (newest first), `machine` is the read-only ResolutionMachine (manual queue).
     `faults` is THIS tick's fault list (the push subject keys on it); `recent_faults` is the forensic log
-    the body shows (so a persisting fault stays visible in the heartbeat even when suppressed from paging)."""
+    the body shows (so a persisting fault stays visible in the heartbeat even when suppressed from paging).
+    `source_health` is `views.source_health` over the run-logs since the previous heartbeat (R5) — the
+    runner gathers it, since it alone holds the sending run's not-yet-written log; None omits the block
+    and leaves the Health line on this run's faults (the pre-R5 behaviour, kept for callers without it)."""
     states = list(states)
     ceiling = int((cfg.get("oracle") or {}).get("active_lead_ceiling", 8))
     shadow_days = int((cfg.get("dispersion") or {}).get("shadow_days", 90))
@@ -61,6 +65,12 @@ def build_context(registry, states: Iterable[dict], runs, machine, cfg: dict, no
     hb = views.heartbeat(runs, now, last_sent, floor_days=cadence)  # PRIOR send — the tick records after
     queue = views.manual_queue(machine) if machine is not None else []
     health = views.registry_health(states)
+    # R10: partition by category BEFORE limiting. `fault_log(limit=20)` then a split let one run's ~20
+    # advisories (all on one `ts`) fill the window, so an operational fault from any earlier run never
+    # reached the body — and R5's Health line could name a fault the list below it did not show.
+    op_recent, adv_recent = views.fault_log_by_category(registry, limit=20)
+    # R6: every lead that spawned or reverted since the previous heartbeat, shadow included.
+    lead_changes = views.lead_changes_since(registry, last_sent)
 
     return {
         "now": now,
@@ -71,10 +81,91 @@ def build_context(registry, states: Iterable[dict], runs, machine, cfg: dict, no
         "heartbeat": hb,                          # the dead-man dict {ok, reason, last_run_date, ...}
         "queue": queue,                           # manual-resolution queue (rendered only when non-empty)
         "faults": list(faults or []),             # THIS tick's faults — the FAULT subject/emphasis
-        "recent_faults": views.fault_log(registry, limit=20),  # forensic body section (persisting faults)
+        "recent_faults": op_recent + adv_recent,  # forensic body section: 20 newest of EACH category (R10)
+        "source_health": source_health,           # R5: the window since the previous heartbeat (or None)
+        "lead_changes": lead_changes,             # R6: spawned/reverted since then, shadow included
+        "last_heartbeat": last_sent,              # the previous heartbeat's ts (None on the first)
         "changed_leads": dict(changed_leads or {}),            # lead -> [changed {status,shadow,verdict}]
         "health": health,
     }
+
+
+# --- source health (R5): the window since the previous heartbeat ----------------------------------
+
+_MAX_NAMED = 6   # fault keys named on the one-line Health summary; the block below lists every one
+
+
+def _nights(n: int) -> str:
+    return f"{n} night" if n == 1 else f"{n} nights"
+
+
+def _window_health(sh: dict) -> str:
+    """The Health verdict over the WINDOW since the previous heartbeat. DEGRADED when any page-worthy
+    fault fired in any run of the window (it names the keys), or when a night in the window has no
+    completed run (a run that never started, or one that died before writing its log). OK only when
+    neither is true — a heartbeat must never say OK above a body that shows otherwise."""
+    reasons = []
+    pw = sh["page_worthy"]
+    if pw:
+        names = ", ".join(f["label"] for f in pw[:_MAX_NAMED])
+        more = f" (+{len(pw) - _MAX_NAMED} more)" if len(pw) > _MAX_NAMED else ""
+        reasons.append(f"{len(pw)} page-worthy fault(s) since the last heartbeat: {names}{more}")
+    short = len(sh["nights_killed"]) + len(sh["nights_missing"])
+    if short:
+        reasons.append(f"{_nights(short)} without a completed run")
+    return "OK" if not reasons else "DEGRADED — " + "; ".join(reasons)
+
+
+def _source_health_lines(sh: dict) -> list[str]:
+    since = (sh.get("since") or "")[:10]
+    head = f"Source health since the last heartbeat ({since}):" if since else \
+        "Source health (no heartbeat sent before this one — every run on record):"
+    lines = [head]
+
+    runs = (f"  · Runs: {sh['nights_with_run']} of {sh['nights_expected']} nights completed "
+            f"({sh['window_start']} to {sh['window_end']})")
+    if sh["nights_killed"]:
+        runs += (f" — NO RUN RECORD for {', '.join(sh['nights_killed'])} though events were written "
+                 "(a run started and died)")
+    if sh["nights_missing"]:
+        runs += f" — no run at all on {', '.join(sh['nights_missing'])}"
+    lines.append(runs + ".")
+
+    latest = sh["latest"]
+    sensors = latest.get("sensors")
+    if sensors:
+        # Every status VERBATIM — never mapped to healthy/unhealthy here, so a literal this renderer has
+        # not met (R3 added `degraded`) cannot be shown as fine.
+        lines.append("  · Sensors this run: " + " · ".join(f"{k} {v}" for k, v in sorted(sensors.items())) + ".")
+    b = latest.get("baskets")
+    if b is None:
+        lines.append("  · Dispersion baskets this run: not recorded.")
+    else:
+        line = f"  · Dispersion baskets this run: {b['scanned']} of {b['resolvable']} scanned"
+        if b["not_scanned"]:
+            line += " — " + ", ".join(f"{t} {s}" for t, s in b["not_scanned"].items())
+        lines.append(line + ".")
+    p = latest.get("pulls")
+    lines.append("  · Constituent price pulls this run: "
+                 + (f"{p['succeeded']} of {p['attempted']} succeeded." if p else "not recorded."))
+    stale = latest.get("stale_leads")
+    if stale is None:
+        lines.append("  · Stale active leads: not recorded.")
+    elif stale:
+        for s in stale:
+            lines.append(f"  · STALE active lead: {s.get('display') or s['lead']} ({s['lead']}) — last tick "
+                         f"{(s.get('last_tick') or '')[:10]}, {s.get('age_days')}d ago.")
+    else:
+        frozen = " (xcorr leads exempt: the stress gate froze the trigger)" if latest.get("xcorr_stress_frozen") else ""
+        lines.append(f"  · Stale active leads: none{frozen}.")
+    if sh["page_worthy"]:
+        lines.append("  · Page-worthy faults since the last heartbeat:")
+        for f in sh["page_worthy"]:
+            span = f["first"] if f["first"] == f["last"] else f"{f['first']} to {f['last']}"
+            lines.append(f"      – {f['label']} — {f['runs']} run(s), {span}")
+    else:
+        lines.append("  · Page-worthy faults since the last heartbeat: none.")
+    return lines
 
 
 # --- the §10 fault taxonomy (operational vs review-advisory) --------------------------------------
@@ -155,7 +246,13 @@ def _body(ctx: dict) -> str:
     # heartbeat must say "ran AND healthy" — never "OK" while faults sit in the same body (the §10
     # count-honesty rule applied to the summary line: the summary must match what fired). Liveness
     # (hb["ok"] — the silence dead-man) is the separate axis and rides alongside it.
-    health = "OK" if not op else f"DEGRADED — {len(op)} fault(s) this run"
+    sh = ctx.get("source_health")
+    if sh is None:
+        health = "OK" if not op else f"DEGRADED — {len(op)} fault(s) this run"
+    else:
+        # R5: Health covers EVERY run since the previous heartbeat, not just the one sending this. A
+        # fault that paged on Tuesday must still read DEGRADED on Sunday, and it names what fired.
+        health = _window_health(sh)
     # M7-03: this line rides a SENT heartbeat email — a heartbeat is being sent right now, so a bare
     # "OK/BROKEN" liveness read is a tautology (the old code keyed it on the last RUN, so its BROKEN
     # branch was dead code in any sent email). Say the informative thing instead: is this send the first
@@ -170,6 +267,10 @@ def _body(ctx: dict) -> str:
         hb_state = f"on cadence — prior heartbeat {hb['silence_days']}d ago"
     lines.append(
         f"Health: {health} · Heartbeat: {hb_state} · last run {hb.get('last_run_date') or '—'}.")
+
+    # R5: the source-health block — what the runs since the previous heartbeat say about the sources.
+    if sh is not None:
+        lines += ["", *_source_health_lines(sh)]
 
     # The over-ceiling banner rides EVERY email while breached (the §8a tripwire; the human recalibrates).
     if ctx["ceiling"]["over"]:
@@ -202,6 +303,20 @@ def _body(ctx: dict) -> str:
         lines += ["", "Changed this run:"]
         for lead, fields in ctx["changed_leads"].items():
             lines.append(f"  · {lead}: {', '.join(fields) if fields else 'state'}")
+
+    # R6: every spawn/revert since the previous heartbeat, SHADOW INCLUDED. A digest on the existing
+    # cadence, not a page: a shadow change still never pushes (§4b), it is simply no longer invisible.
+    if "lead_changes" in ctx:
+        since = (ctx.get("last_heartbeat") or "")[:10]
+        lines += ["", f"Lead changes since the last heartbeat ({since or 'none sent yet'}) — shadow included:"]
+        if ctx["lead_changes"]:
+            for c in ctx["lead_changes"]:
+                what = ", ".join(f"{ch['what']} {ch['ts'][:10]}" for ch in c["changes"])
+                tag = " [shadow]" if c["shadow"] else ""
+                lines.append(f"  · {c.get('display') or c['lead']}{tag} — {what}; now {c.get('status')}, "
+                             f"z={_fmt(c.get('latest_z'))}")
+        else:
+            lines.append("  (none)")
 
     # Manual-resolution queue — ONLY when non-empty (§8a).
     if ctx["queue"]:

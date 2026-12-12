@@ -106,6 +106,11 @@ either dated path now resolves to the stable name. See `docs/decisions/2026-07-1
 
 ### The decision trail — `decisions/`
 *Dated fossils, chronological, never rewritten. The full trail is the directory; the recent / load-bearing:*
+- `2026-12-11-heartbeat-source-health-and-weekly-cadence.md` — source health, part 4 (R5/R6/R10/R11): the
+  heartbeat's **Health covers every run since the previous heartbeat** and names the fault keys; a
+  source-health block (nights completed, killed runs, baskets, pulls, stale leads); shadow spawns/reverts
+  ride the heartbeat as a digest; the fault list splits by category before limiting; the weekly gate counts
+  **UTC calendar days** (it had fired every 8 days).
 - `2026-12-11-dispersion-observation-every-scanned-basket.md` — source health, part 3 (R8): every scanned
   basket leaves one compact **`dispersion.observation`** on `_system` per price date — a record, never lead
   state, never a page; the generous `dispersion.tick` is unchanged.
