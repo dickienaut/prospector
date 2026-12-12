@@ -17,6 +17,9 @@ an `xcorr.tick`, a `rebalance` — the human owns the verdict. Milestone 4 is "s
   (absolute 0.85, crisis-only — CONTRACT, `docs/decisions/2026-07-02-stress-gate-recalibration.md`)
   freezes a crisis-day entry to a `_system` `xcorr.departure`, never a spawn. Owns the shared
   `xcorr_lead_id`. Thresholds are empirical (backtest-set), never Gaussian tail probabilities.
+  `scan()`'s summary carries **`stress_frozen`** (2026-12-11, source-health R4): on a frozen pass an
+  already-active pair emits nothing by CONTRACT, so the runner's stale-lead check exempts xcorr leads on
+  that run — their silence is the gate working, not a dead sensor.
 - **`dispersion.py`** — §4b intra-basket fracture: one basket splits into two blocks via spectral
   bipartition (2nd-eigenvector sign), scored by cluster-quality `Q`. **BUILT but NOT wired into the
   runner** — the runner slot (§9e) is deferred pending the holdings/constituent-price vertical

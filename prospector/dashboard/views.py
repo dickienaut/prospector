@@ -52,7 +52,72 @@ def _days_between(earlier: str | None, later: str | None) -> int | None:
         return None
 
 
+def _calendar_days_between(earlier: str | None, later: str | None) -> int | None:
+    """UTC CALENDAR days from `earlier` to `later`, or None if either is missing/unparseable. Unlike
+    `_days_between` (elapsed 24h periods) this does not move with the second a run happens to start: a
+    daily run that begins one second earlier than yesterday's still counts one day. Staleness is counted
+    this way so a threshold of N days means N missed nightly runs, never N-and-a-jitter."""
+    if not earlier or not later:
+        return None
+    try:
+        return (parse_ts(later).date() - parse_ts(earlier).date()).days
+    except Exception:
+        return None
+
+
 # --- the lead-state panels (folds of the event record) ------------------------------------------
+
+# Source-health R4. The events that prove a sensor LOOKED at an active lead on a run: the per-run ticks
+# of both spawners, plus xcorr's departure (written with the spawn). A lead's newest one of these is its
+# "last tick". Deliberately NOT lead.spawned / *.reverted / corroborations / verdicts: those are state
+# or accretion, and an accretion landing on a lead says nothing about whether its sensor is still alive.
+TICK_CLASS_TYPES = ("xcorr.tick", "xcorr.departure", "dispersion.tick")
+
+
+def last_tick_ts(rows: Iterable[Mapping]) -> str | None:
+    """The ts of a lead's newest tick-class event (`TICK_CLASS_TYPES`), or None if it has none. Read
+    beside the fold, never inside it: the fold is a pure function of events with no clock, and it stays
+    that way (source-health R4) — age is a property of the READ, computed against the reader's `now`."""
+    last = None
+    for r in rows:
+        if r["type"] in TICK_CLASS_TYPES and (last is None or r["ts"] > last):
+            last = r["ts"]
+    return last
+
+
+def last_tick_by_lead(registry) -> dict:
+    """`{lead -> its last tick-class ts (or None)}` for every real lead — the read surfaces' age column
+    (`pros lead list`, the dashboard lead tables, the board snapshot)."""
+    return {lead: last_tick_ts(registry.events_for_lead(lead))
+            for lead in registry.all_leads() if lead != SYSTEM_LEAD}
+
+
+def stale_active_leads(registry, now: str, stale_days: int, *, skip_spawners: Iterable[str] = ()) -> list[dict]:
+    """Source-health R4 — every ACTIVE lead (shadow included) whose last tick-class event is more than
+    `stale_days` UTC calendar days before `now`. An active lead is ticked on every run by its sensor, so
+    one that has stopped ticking means the sensor stopped reaching it (the 2026-11 blackout left two
+    dispersion leads `active` on a four-week-old z, indistinguishable from healthy ones).
+
+    `skip_spawners` exempts a whole spawner for this read — the runner passes `("xcorr",)` on a run the
+    stress gate froze, where an active xcorr pair emits nothing BY CONTRACT (§4a).
+
+    A lead with no tick-class event at all is aged from its spawn; one with neither is skipped — its age
+    cannot be attributed, and a guessed age presented as fact is worse than no row."""
+    skip = frozenset(skip_spawners)
+    out = []
+    for lead in registry.all_leads():
+        if lead == SYSTEM_LEAD:
+            continue
+        rows = registry.events_for_lead(lead)
+        state = fold(rows)
+        if state.get("status") != "active" or state.get("spawner") in skip:
+            continue
+        last = last_tick_ts(rows) or state.get("spawned_at")
+        age = _calendar_days_between(last, now)
+        if age is not None and age > int(stale_days):
+            out.append({"lead": lead, "display": state.get("display"), "spawner": state.get("spawner"),
+                        "shadow": bool(state.get("shadow")), "last_tick": last, "age_days": age})
+    return out
 
 
 def fold_all_leads(registry) -> list[dict]:

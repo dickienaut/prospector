@@ -325,6 +325,12 @@ nothing keys on it to drive action, so "context, never a trigger" holds by const
     tickers→series-ids resolve from *this tick's mf map* (`_universe_series_ids`, NOT the registry — the
     seed universe is never registered, so reading the registry would leave xcorr inert); the stress gate
     freezes a crisis-day entry to a `_system` `xcorr.departure`, never a spawn. See `2026-07-07-xcorr-live.md`.
+    **Stale active leads (2026-12-11, source-health R4):** after the sensor passes the runner faults any
+    `active` lead (shadow included) whose newest tick-class event is more than `schedule.stale_lead_days`
+    (3) UTC calendar days old — `lead.stale:{lead}`, `operational`, pages once. A fault about the runner,
+    not a lead state change: the fold gains no clock and §4b is untouched. xcorr leads are exempt on a
+    stress-frozen run (`scan()` now returns `stress_frozen`). `pros lead list` and the dashboard lead
+    tables show each lead's last-tick date. See `docs/decisions/2026-12-11-stale-active-lead-fault.md`.
   - **§4b dispersion wired LIVE in SHADOW — the 2nd spawner** (`dispersion.scan`, `_run_dispersion`, §9e):
     per-basket membership from the **live SPDR holdings feed** (never the empty registry), a constituent
     price panel keyed by member **CUSIP** (the ticker↔CUSIP bridge is the SPDR file's own Ticker column —
