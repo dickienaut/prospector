@@ -246,6 +246,34 @@ def dispersion_tick_payload(series_id: str, ticker: str, display: str, as_of: st
     }
 
 
+def dispersion_observation_payload(series_id: str, ticker: str, as_of: str, z: float, q: float,
+                                   q_baseline: dict, n_constituents: int, coverage_actual: float | None,
+                                   state: str) -> dict:
+    """The compact `dispersion.observation` payload (source-health R8): one basket's scalar reading on
+    one price date, written for EVERY scanned basket whether it is quiet or active. A record, not a
+    signal — it lives on `_system`, the fold never reads it, it is no trigger type, and it can move no
+    lead. It exists because a quiet basket otherwise leaves NO daily trace (only an active lead ticks),
+    so its history could only ever be reconstructed by replaying prices that keep being re-adjusted.
+
+    Deliberately SMALL: no membership, no clusters, no correlation structure — the generous
+    `dispersion.tick` on an active lead is unchanged and stays the substrate for the v2 layer (§4b).
+    `n_constituents` is the size of the correlation MATRIX the Q was computed on (the same number the
+    tick payload carries), not the count of priceable members. `state` is the basket's Schmitt state
+    AFTER this run (`quiet` | `active`). Keyed on the SEC series id; `ticker` is display-only."""
+    return {
+        "series_id": series_id,
+        "ticker": ticker,
+        "as_of": as_of,
+        "q": _round(q),
+        "q_baseline_mean": _round(q_baseline.get("mean")),
+        "q_baseline_std": _round(q_baseline.get("std")),
+        "z": _round(z),
+        "n_constituents": int(n_constituents),
+        "coverage_actual": _round(coverage_actual),
+        "state": state,
+    }
+
+
 # --- driver (§9: stateless per run, reconstruct trigger state from the record) -----------------
 
 
@@ -258,7 +286,13 @@ def scan(series_id: str, ticker: str, membership, prices_panel: pd.DataFrame, cf
     `tick_due` is the runner's weekly-cadence signal (the tick cadence lives in the runner, §4/§9).
 
     Emits: on entry, a shadow-wired `lead.spawned` + the generous `dispersion.tick`; while active and
-    a tick is due, a `dispersion.tick`; on exit, a `dispersion.reverted`."""
+    a tick is due, a `dispersion.tick`; on exit, a `dispersion.reverted`.
+
+    Returns the scalar reading: `edge`, `z`, `q`, `as_of`, `n_constituents` (the PRICEABLE member count,
+    kept for existing callers), and — source-health R8 — `n_matrix` (the size of the correlation matrix
+    the Q was computed on: the `n_constituents` the tick payload carries), `q_baseline` (`mean` / `std` /
+    `window`, the same numbers the tick payload carries) and `state` (the Schmitt state AFTER this pass).
+    All None / 0 when no z is valid."""
     dcfg = cfg["dispersion"]
     returns = constituent_returns(prices_panel)
     q_series = dispersion_q_series(returns, int(dcfg["window_days"]), int(dcfg["min_constituents"]),
@@ -266,7 +300,8 @@ def scan(series_id: str, ticker: str, membership, prices_panel: pd.DataFrame, cf
     z_series = dispersion_z(q_series, int(dcfg["baseline_days"]))
     z_valid = z_series.dropna()
     if z_valid.empty:
-        return {"edge": None, "z": None, "q": None, "as_of": None, "n_constituents": 0}
+        return {"edge": None, "z": None, "q": None, "as_of": None, "n_constituents": 0,
+                "n_matrix": 0, "q_baseline": None, "state": None}
 
     as_of_ts = z_valid.index[-1]
     as_of = as_of_ts.date().isoformat() if hasattr(as_of_ts, "date") else str(as_of_ts)
@@ -280,18 +315,22 @@ def scan(series_id: str, ticker: str, membership, prices_panel: pd.DataFrame, cf
     shadow = not bool(dcfg["paging"])
     disp = display or f"{ticker} split"
 
+    # The matrix and the Q baseline at `as_of` — computed ONCE here (they used to live inside
+    # `_tick_event`, so a quiet basket never had them). Both the generous tick and the compact R8
+    # observation read these same objects, so the two records of one reading cannot disagree.
+    corr = corr_matrix_at(returns, as_of_ts, int(dcfg["window_days"]))
+    baseline = {
+        "mean": float(q_series.rolling(int(dcfg["baseline_days"]),
+                                       min_periods=int(dcfg["baseline_days"]))
+                      .mean().shift(1).loc[as_of_ts]),
+        "std": float(q_series.rolling(int(dcfg["baseline_days"]),
+                                      min_periods=int(dcfg["baseline_days"]))
+                     .std().shift(1).loc[as_of_ts]),
+        "window": int(dcfg["baseline_days"]),
+    }
+
     def _tick_event():
-        corr = corr_matrix_at(returns, as_of_ts, int(dcfg["window_days"]))
         labels = _bipartition(corr, dcfg["method"])
-        baseline = {
-            "mean": float(q_series.rolling(int(dcfg["baseline_days"]),
-                                           min_periods=int(dcfg["baseline_days"]))
-                          .mean().shift(1).loc[as_of_ts]),
-            "std": float(q_series.rolling(int(dcfg["baseline_days"]),
-                                          min_periods=int(dcfg["baseline_days"]))
-                         .std().shift(1).loc[as_of_ts]),
-            "window": int(dcfg["baseline_days"]),
-        }
         payload = dispersion_tick_payload(series_id, ticker, disp, as_of, shadow, z, q, corr, labels,
                                           membership.members, baseline, dcfg)
         return {"ts": now, "lead": lead_id, "type": "dispersion.tick", "payload": payload,
@@ -309,4 +348,5 @@ def scan(series_id: str, ticker: str, membership, prices_panel: pd.DataFrame, cf
     elif new_state == schmitt.ACTIVE and tick_due:
         emit(_tick_event())
 
-    return {"edge": edge, "z": z, "q": q, "as_of": as_of, "n_constituents": len(membership.members)}
+    return {"edge": edge, "z": z, "q": q, "as_of": as_of, "n_constituents": len(membership.members),
+            "n_matrix": int(corr.shape[1]), "q_baseline": baseline, "state": new_state}

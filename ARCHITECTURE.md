@@ -325,6 +325,19 @@ nothing keys on it to drive action, so "context, never a trigger" holds by const
     tickers→series-ids resolve from *this tick's mf map* (`_universe_series_ids`, NOT the registry — the
     seed universe is never registered, so reading the registry would leave xcorr inert); the stress gate
     freezes a crisis-day entry to a `_system` `xcorr.departure`, never a spawn. See `2026-07-07-xcorr-live.md`.
+    **Stale active leads (2026-12-11, source-health R4):** after the sensor passes the runner faults any
+    `active` lead (shadow included) whose newest tick-class event is more than `schedule.stale_lead_days`
+    (3) UTC calendar days old — `lead.stale:{lead}`, `operational`, pages once. A fault about the runner,
+    not a lead state change: the fold gains no clock and §4b is untouched. xcorr leads are exempt on a
+    stress-frozen run (`scan()` now returns `stress_frozen`). `pros lead list` and the dashboard lead
+    tables show each lead's last-tick date. See `docs/decisions/2026-12-11-stale-active-lead-fault.md`.
+    **The heartbeat reports the week (2026-12-11, source-health R5/R6/R10/R11):** Health is read from
+    every run-log since the previous heartbeat (`views.source_health`), not the sending run alone, and
+    names the page-worthy fault keys; the body carries a source-health block (nights completed against
+    expected, a killed run's night, baskets scanned, constituent pulls, stale leads) and a spawn/revert
+    digest that includes shadow leads; the fault list is split by category before limiting; the weekly
+    gate counts UTC calendar days (it had fired every 8 days). See
+    `docs/decisions/2026-12-11-heartbeat-source-health-and-weekly-cadence.md`.
   - **§4b dispersion wired LIVE in SHADOW — the 2nd spawner** (`dispersion.scan`, `_run_dispersion`, §9e):
     per-basket membership from the **live SPDR holdings feed** (never the empty registry), a constituent
     price panel keyed by member **CUSIP** (the ticker↔CUSIP bridge is the SPDR file's own Ticker column —
@@ -349,6 +362,11 @@ nothing keys on it to drive action, so "context, never a trigger" holds by const
     outcome map in the run-log (`dispersion_baskets`; the pass is `degraded` unless every basket was
     scanned). A sector ETF the SEC map cannot key raises `universe.unresolved:{ticker}` and degrades
     xcorr too. See `docs/decisions/2026-12-11-source-health-price-fault-and-coverage-floor.md`.
+    **Every scanned basket leaves a record (2026-12-11, source-health R8):** one compact
+    `dispersion.observation` per basket per price date on `_system` (q, baseline, z, matrix size,
+    coverage, Schmitt state) — quiet baskets used to leave no trace at all. A record, never lead state:
+    not a trigger type, never a page; the generous `dispersion.tick` is unchanged. See
+    `docs/decisions/2026-12-11-dispersion-observation-every-scanned-basket.md`.
   - **§4d rebalance wired — the LAST M4 sensor into the runner** (`_run_rebalance`): the holdings-diff
     **accretion** sibling of mandate. Reuses the §9e frozen holdings — diffs each resolvable SPDR basket's
     holdings today vs the most-recent prior frozen pull, and on a material change (identified-security

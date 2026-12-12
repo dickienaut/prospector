@@ -16,6 +16,7 @@ survive and the index is disposable.
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -74,6 +75,12 @@ class RunLog:
     changed_leads: dict = field(default_factory=dict)  # lead -> [changed {status,shadow,verdict} fields]
     pushed: bool = False
     fatal: bool = False                                # a run-fatal exception still wrote this log + pushed
+    # Source-health R4. `stale_leads`: the active leads the stale check found this run — [{lead, display,
+    # spawner, shadow, last_tick, age_days}] (each also raised a `lead.stale:{lead}` fault). The heartbeat's
+    # source-health block names them from here. `xcorr_stress_frozen`: the stress gate froze the xcorr
+    # trigger this run, so active xcorr leads were exempt from that check (their silence was the gate).
+    stale_leads: list = field(default_factory=list)
+    xcorr_stress_frozen: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -93,6 +100,48 @@ def write_run_log(layout: StoreLayout, registry: Registry, runlog: RunLog) -> Pa
          len(runlog.faults), path.relative_to(layout.root).as_posix(), sha256))
     registry.conn.commit()
     return path
+
+
+def run_logs_since(layout: StoreLayout, registry: Registry, since_ts: str | None) -> list[dict]:
+    """Every run-log written after `since_ts` (all of them when None), OLDEST first, each loaded from its
+    FILE — the `runs` table indexes only a fault COUNT; the fault list, the per-basket map and the pull
+    counts live in the JSON. The source-health block (R5) reads a window of these, the same 'prior from
+    the frozen record, never a side cache' discipline as the runner's `_load_prior_faults`.
+
+    A run whose file is missing or unreadable is still returned, as `{ts, date, run_id, unreadable: True}`
+    — the run happened, and dropping it would understate the window."""
+    _ensure_table(registry)
+    if since_ts is None:
+        rows = registry.conn.execute("SELECT * FROM runs ORDER BY ts, run_id").fetchall()
+    else:
+        rows = registry.conn.execute(
+            "SELECT * FROM runs WHERE ts > ? ORDER BY ts, run_id", (since_ts,)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            log = json.loads((layout.root / r["file_path"]).read_bytes())
+            if not isinstance(log, dict):
+                raise ValueError("run-log is not an object")
+        except Exception:
+            log = {"unreadable": True}
+        log.setdefault("ts", r["ts"])
+        log.setdefault("date", r["date"])
+        log.setdefault("run_id", r["run_id"])
+        out.append(log)
+    return out
+
+
+def event_dates_since(registry: Registry, since_ts: str | None) -> set:
+    """The UTC dates on which ANY event was appended after `since_ts` (all dates when None). Beside
+    `run_logs_since` this finds the KILLED run: a tick that died before its `finally` wrote the run-log
+    leaves events but no run record (2026-11-29 wrote 17 faults and 4 ticks, then died in the mandate
+    pass). A date with events and no run-log is exactly that."""
+    if since_ts is None:
+        rows = registry.conn.execute("SELECT DISTINCT substr(ts, 1, 10) AS d FROM events").fetchall()
+    else:
+        rows = registry.conn.execute(
+            "SELECT DISTINCT substr(ts, 1, 10) AS d FROM events WHERE ts > ?", (since_ts,)).fetchall()
+    return {r["d"] for r in rows}
 
 
 def recent_runs(registry: Registry, limit: int = 20) -> list:
