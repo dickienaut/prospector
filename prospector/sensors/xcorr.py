@@ -11,7 +11,11 @@ store, a network, or a clock:
            --departure_z(252)--> (z_t - baseline mean) / baseline std, baseline ending t-1
 
 Entry/exit is the Schmitt trigger (sensors/schmitt.py), z_in 2.5 / z_out 1.0 (DEFAULT, config;
-calibrated by the milestone-3 backtest). The market-stress annotation is a separate 21d raw
+calibrated by the milestone-3 backtest). DIRECTION: the trigger is ONE-SIDED — entry is z >= z_in
+(spec §4a), so this sensor detects a sector pair COUPLING BEYOND ITS NORM (residual correlation rising
+above its trailing baseline). A pair whose correlation COLLAPSES (a large negative z) cannot spawn a
+lead. A two-sided trigger is an open v2 question, not a v1 behaviour
+(docs/decisions/2026-12-11-xcorr-direction-doc-correction.md). The market-stress annotation is a separate 21d raw
 correlation series that gates spawning during crash weeks (§4a CONTRACT) without deleting the
 observation.
 

@@ -1,6 +1,6 @@
 """Dispersion sensor — the intra-basket fracture detector (spec §4b).
 
-Where xcorr (§4a) watches whether two *baskets* decouple, dispersion watches a *single basket*
+Where xcorr (§4a) watches whether two *baskets* couple beyond their norm, dispersion watches a *single basket*
 fracture from within: its weight-covering constituents split into two blocks that correlate tightly
 inside and loosely across. The pipeline, each stage a pure function over pandas/numpy so the whole
 thing is testable without a store, a network, or a clock:
