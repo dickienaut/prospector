@@ -480,7 +480,7 @@ nothing keys on it to drive action, so "context, never a trigger" holds by const
   tree). A HARD budget cap (`capture.max_searches_per_week` + `capture.monthly_budget_usd`, a persisted
   counter) pauses + faults on breach (§10, never a silent overrun). Write-only: nothing in v1 reads a
   capture. The owner arms it by setting `capture.monthly_budget_usd` + `ANTHROPIC_API_KEY` in the prod
-  `.env`; **live on-Mini verification (first scheduled run) is the remaining v1 activation item** (the spec fold landed long since — now rev 18).
+  `.env`; **live on-Mini verification (first scheduled run) is the remaining v1 activation item** (the spec fold landed long since — now rev 19).
   Provider (Anthropic web_search) + $10/mo budget ratified this session (build note
   `docs/notes/2026-07-13-m6-discourse-capture-build-note.md`).
 - **Milestone 7** — infra-as-code + **scheduled**
