@@ -45,7 +45,12 @@ from prospector.store.reindex import rebuild_registry
 # BOTH irreplaceable AND un-backfillable — a search result / fetched page cannot be re-fetched as it was
 # on the day. Same reasoning that added `registry/`: index-less blob trees the fossils can't rebuild
 # must be on the HDDs (reindex touches only events/snapshots). See the M6 build note §3a.
-FOSSIL_TREES = ("events", "snapshots", "ingest", "baselines", "runs", "registry", "captures")
+# `replay/` (source-health R7) is INCLUDED for the same reason as `captures/`: its prices are pulled once,
+# today, and a later pull is adjusted differently and may no longer return a delisted name — a replay of
+# a past gap cannot be re-fetched as it was. It is NOT in `_APPEND_ONLY_TREES`: a replay may be deleted
+# and re-run, so it gets the content tiebreak. (`backtest/` is deliberately still absent: it is rebuilt
+# offline from frozen history already under `ingest/`.)
+FOSSIL_TREES = ("events", "snapshots", "ingest", "baselines", "runs", "registry", "captures", "replay")
 DEFAULT_MARKER = ".prospector-backup-target"
 REGISTRY_NAME = "registry.sqlite"
 

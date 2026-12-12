@@ -34,7 +34,11 @@ is only a queryable **index** projected over it — reindexable from the files a
   registry's own evolution. `category_draft` is steering-only context and is never branched on.
 - **`layout.py`** — the §7 path tree (`StoreLayout`), shared by the local root and the S3 mirror.
   **Structural backtest/live separation:** a live store may not sit under `backtest/` and a backtest
-  store must — enforced in the constructor, not by convention. Note `prospectus_path`/`soi_path` are
+  store must — enforced in the constructor, not by convention. The same guard holds for a **replay**
+  root (`kind="replay"`, source-health R7): it must sit under `replay/`, a live store may not, and the
+  replay path builders (`replay_basket_path` / `replay_manifest_path` / `replay_summary_path`) refuse
+  any other kind. `pros backup` mirrors `replay/` (its pulled prices cannot be re-fetched as they
+  were); it is not append-only — a replay may be deleted and re-run. Note `prospectus_path`/`soi_path` are
   keyed on the filing **accession**, not a pull-date, so each version is frozen immutably for diffing.
   `ts_compact()` appends microseconds when present so two same-second snapshots get distinct filenames.
 - **`reindex.py`** — rebuild the index from the fossil record (`pros store reindex`). It re-scans

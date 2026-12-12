@@ -106,6 +106,10 @@ either dated path now resolves to the stable name. See `docs/decisions/2026-07-1
 
 ### The decision trail — `decisions/`
 *Dated fossils, chronological, never rewritten. The full trail is the directory; the recent / load-bearing:*
+- `2026-12-11-gap-replay-derived-record.md` — source health, part 5 (R7): `pros replay dispersion` recomputes
+  a **closed past gap** from frozen holdings + SEC maps and one pull of prices into a derived record under
+  **`replay/`** — a second recompute-into-a-separate-root command beside `pros backtest`; appends no event;
+  promotion into `events/` stays a human ruling.
 - `2026-12-11-heartbeat-source-health-and-weekly-cadence.md` — source health, part 4 (R5/R6/R10/R11): the
   heartbeat's **Health covers every run since the previous heartbeat** and names the fault keys; a
   source-health block (nights completed, killed runs, baskets, pulls, stale leads); shadow spawns/reverts

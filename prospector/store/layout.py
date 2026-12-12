@@ -15,6 +15,8 @@
     runs/{date}_{run_id}.json                  per-tick operational run-log (milestone 5, §9g)
     registry.sqlite                            WAL index — uploaded only via .backup snapshot
     backtest/                                  synthetic history — NEVER under events/ (CONTRACT)
+    replay/{name}/                             derived recompute of a past window from frozen inputs —
+                                               regenerable, NEVER under events/ (source-health R7)
 """
 
 from __future__ import annotations
@@ -67,18 +69,27 @@ def ts_from_compact(stem: str) -> str:
 
 class StoreLayout:
     def __init__(self, root: Path, kind: str = "live"):
-        """kind: 'live' or 'backtest'. Backtest separation is structural (spec §7):
-        a live store may not sit under backtest/, and a backtest store must."""
+        """kind: 'live', 'backtest' or 'replay'. Separation is structural (spec §7): a live store may
+        not sit under backtest/ or replay/, a backtest store must sit under backtest/, and a replay
+        root must sit under replay/. So a replay can never be pointed at the live events path — the
+        layout that would do it cannot be constructed (source-health R7; mirrors the backtest guard)."""
         self.root = Path(root)
         self.kind = kind
         under_backtest = "backtest" in self.root.parts
+        under_replay = "replay" in self.root.parts
         if kind == "live" and under_backtest:
             raise ValueError(
                 f"live store root may not sit under backtest/: {self.root} "
                 "(use backtest_run_root() + kind='backtest')")
+        if kind == "live" and under_replay:
+            raise ValueError(
+                f"live store root may not sit under replay/: {self.root} "
+                "(use replay_run_root() + kind='replay')")
         if kind == "backtest" and not under_backtest:
             raise ValueError(f"backtest store root must sit under backtest/: {self.root}")
-        if kind not in ("live", "backtest"):
+        if kind == "replay" and not under_replay:
+            raise ValueError(f"replay root must sit under replay/: {self.root}")
+        if kind not in ("live", "backtest", "replay"):
             raise ValueError(f"unknown store kind: {kind!r}")
 
     def registry_path(self) -> Path:
@@ -144,11 +155,37 @@ class StoreLayout:
     def events_root(self) -> Path:
         return self.root / "events"
 
+    # --- replay outputs (source-health R7). Each refuses any layout that is not kind='replay', so the
+    # derived record has ONE possible home and it is never the live tree.
+    def _replay_only(self) -> None:
+        if self.kind != "replay":
+            raise ValueError(f"replay outputs are written only under a replay root, not a {self.kind!r} store")
+
+    def replay_basket_path(self, date: str, ticker: str) -> Path:
+        self._replay_only()
+        return self.root / "baskets" / date / f"{ticker}.json"
+
+    def replay_manifest_path(self) -> Path:
+        self._replay_only()
+        return self.root / "pull.json"
+
+    def replay_summary_path(self) -> Path:
+        self._replay_only()
+        return self.root / "summary.json"
+
     def runs_root(self) -> Path:
         return self.root / "runs"
 
     def snapshots_root(self) -> Path:
         return self.root / "snapshots"
+
+
+def replay_run_root(live_root: Path, name: str) -> Path:
+    """Root for one replay: {live_root}/replay/{name}/ (e.g. `dispersion-2026-11-15_2026-12-10`) — a
+    separate tree beside backtest/, holding the prices it pulled, one file per basket per date, and a
+    summary. Derived and regenerable: it can be deleted and re-run. Writing it under the live events/ is
+    impossible by construction (StoreLayout kind='replay'), not by convention."""
+    return Path(live_root) / "replay" / name
 
 
 def backtest_run_root(live_root: Path, run_stamp: str) -> Path:
